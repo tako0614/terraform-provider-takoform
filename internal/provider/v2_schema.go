@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -46,7 +47,11 @@ func v2OptionalRef() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{"resource_uid": v2String(true)}}
 }
 func v2Artifact() schema.SingleNestedAttribute {
-	return schema.SingleNestedAttribute{Required: true, Attributes: map[string]schema.Attribute{"url": v2String(true), "sha256": v2String(true)}}
+	return schema.SingleNestedAttribute{
+		Required:      true,
+		Attributes:    map[string]schema.Attribute{"url": v2String(true), "sha256": v2String(true)},
+		PlanModifiers: []planmodifier.Object{objectplanmodifier.RequiresReplace()},
+	}
 }
 func v2JSONString() schema.StringAttribute {
 	return schema.StringAttribute{Optional: true, Computed: true, CustomType: v2JSONSemanticStringType{}, Default: stringdefault.StaticString("{}")}

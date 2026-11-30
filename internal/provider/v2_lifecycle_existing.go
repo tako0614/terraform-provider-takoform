@@ -316,6 +316,13 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 	method := "DELETE"
 	if action == intentv2.ActionUpdate {
 		method = "PUT"
+		switch r.def.form {
+		case edgev2.WorkerBundleURL, edgev2.StaticAssetBundleURL, edgev2.SQLiteMigrationSetURL:
+			if !reflect.DeepEqual(spec, record.Spec) {
+				diags.AddError("Immutable v2 artifact changed", "Changing the artifact URL or digest requires Resource replacement; no mutation was sent")
+				return
+			}
+		}
 		if r.def.form == edgev2.WorkerCustomDomainURL && !reflect.DeepEqual(spec, record.Spec) {
 			diags.AddError("Immutable WorkerCustomDomain spec changed", "Changing the canonical hostname or Worker UID requires Resource replacement; no mutation was sent")
 			return
