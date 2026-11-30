@@ -2,7 +2,7 @@
 
 The default source-built Provider is the current Host API v2 implementation.
 Provider 5.0.0 is its source target/candidate and supports fresh installs; it
-maps thirteen exact published Edge Form URLs from the `takoform-forms`
+maps eighteen exact published Edge Form URLs from the `takoform-forms`
 publisher to Terraform/OpenTofu resources and never negotiates or falls back
 to v1. Provider 5.0.0 is not proven Registry-published: check the live listing
 and exact-version readback before installing or pinning it. Registry-published
@@ -20,9 +20,12 @@ implement that contract; they do not establish that a particular Host
 implements or supports it.
 
 The mounted Terraform/OpenTofu resource type names are
-`takoform_module_worker`, `takoform_worker_bundle`,
+`takoform_module_worker`, `takoform_worker_bundle`, `takoform_static_asset_bundle`,
+`takoform_container`,
 `takoform_worker_version`, `takoform_worker_deployment`,
-`takoform_worker_endpoint`, `takoform_worker_cron_trigger`,
+`takoform_worker_endpoint`, `takoform_worker_custom_domain`,
+`takoform_worker_cron_trigger`,
+`takoform_actor_namespace`, `takoform_durable_workflow`,
 `takoform_edge_kv_namespace`, `takoform_edge_object_bucket`,
 `takoform_sqlite_database`, `takoform_sqlite_migration_set`,
 `takoform_sqlite_migration_application`, `takoform_at_least_once_queue`,
@@ -33,14 +36,23 @@ identities; it neither publishes artifact bytes nor grants the Host permission
 to fetch arbitrary sources. WorkerVersion's arbitrary public `vars` value is
 authored as `spec.vars_json`, validated as strict JSON by the exact Form codec.
 
+ActorNamespace and DurableWorkflow require `spec.worker.resource_uid` for the
+ModuleWorker and `spec.class_name` for its named export. A compatible Host
+controls class readiness and resource lifecycle.
+
 | Terraform resource | Exact publisher Form URL |
 | --- | --- |
 | `takoform_module_worker` | [ModuleWorker 0.3.0](https://edge.forms.takoform.com/forms/ModuleWorker/0.3.0/) |
 | `takoform_worker_bundle` | [WorkerBundle 0.2.0](https://edge.forms.takoform.com/forms/WorkerBundle/0.2.0/) |
+| `takoform_static_asset_bundle` | [StaticAssetBundle 0.2.0](https://edge.forms.takoform.com/forms/StaticAssetBundle/0.2.0/) |
+| `takoform_container` | [Container 0.2.0](https://edge.forms.takoform.com/forms/Container/0.2.0/) |
 | `takoform_worker_version` | [WorkerVersion 0.5.0](https://edge.forms.takoform.com/forms/WorkerVersion/0.5.0/) |
 | `takoform_worker_deployment` | [WorkerDeployment 0.4.0](https://edge.forms.takoform.com/forms/WorkerDeployment/0.4.0/) |
 | `takoform_worker_endpoint` | [WorkerEndpoint 0.3.0](https://edge.forms.takoform.com/forms/WorkerEndpoint/0.3.0/) |
+| `takoform_worker_custom_domain` | [WorkerCustomDomain 0.3.0](https://edge.forms.takoform.com/forms/WorkerCustomDomain/0.3.0/) |
 | `takoform_worker_cron_trigger` | [WorkerCronTrigger 0.3.0](https://edge.forms.takoform.com/forms/WorkerCronTrigger/0.3.0/) |
+| `takoform_actor_namespace` | [ActorNamespace 0.3.0](https://edge.forms.takoform.com/forms/ActorNamespace/0.3.0/) |
+| `takoform_durable_workflow` | [DurableWorkflow 0.3.0](https://edge.forms.takoform.com/forms/DurableWorkflow/0.3.0/) |
 | `takoform_edge_kv_namespace` | [EdgeKVNamespace 0.2.0](https://edge.forms.takoform.com/forms/EdgeKVNamespace/0.2.0/) |
 | `takoform_edge_object_bucket` | [ObjectBucket 0.2.0](https://edge.forms.takoform.com/forms/ObjectBucket/0.2.0/) |
 | `takoform_sqlite_database` | [SQLiteDatabase 0.2.0](https://edge.forms.takoform.com/forms/SQLiteDatabase/0.2.0/) |
@@ -91,6 +103,7 @@ resource "takoform_worker_deployment" "api" {
 }
 
 resource "takoform_worker_endpoint" "api" {
+  depends_on = [takoform_worker_deployment.api]
   name = "api-endpoint"
   spec = {
     worker = { resource_uid = takoform_module_worker.api.uid }
@@ -100,8 +113,67 @@ resource "takoform_worker_endpoint" "api" {
 
 `bundle_url` and `bundle_sha256` must identify the same artifact; the example
 does not publish or upload it. The Host assigns and returns the worker UID.
-The deployment references the worker and version, while the endpoint references
-the worker; the Host controls resulting endpoint and runtime behavior.
+The deployment references the worker and version. The endpoint references the
+worker and depends on the deployment because the Host requires an active
+deployment before creating its HTTPS route.
+
+Read the assigned address as `takoform_worker_endpoint.api.url`. It is a
+computed HTTPS URL read from this exact Endpoint's Host output after the
+Provider verifies the canonical hostname and URL. The address remains stable
+for the same Resource UID. An assigned address does not prove app readiness.
+
+For a customer-managed DNS name on a compatible Host, use
+`takoform_worker_custom_domain` with the Worker UID in the same Space.
+
+```hcl
+resource "takoform_worker_custom_domain" "api" {
+  name = "api-domain"
+  spec = {
+    hostname = var.api_hostname
+    worker   = { resource_uid = takoform_module_worker.api.uid }
+  }
+  depends_on = [takoform_worker_deployment.api]
+}
+```
+
+The Provider sends the lowercase name without a final dot and preserves the
+configured spelling in `spec.hostname`. The computed `hostname` and `url`
+come from the verified output for this Attachment UID. Changing the canonical
+hostname or Worker UID requires replacement. The Host verifies DNS control and
+manages TLS and routing. The existence of an output does not establish
+readiness or a successful application response.
+
+For a static-only WorkerVersion on the same Worker, attach the StaticAssetBundle
+by its UID and set `handlers = []` and `run_worker_first = false`:
+
+```hcl
+resource "takoform_static_asset_bundle" "site" {
+  name = "site-assets"
+  spec = {
+    artifact = {
+      url    = var.asset_manifest_url
+      sha256 = var.asset_manifest_sha256
+    }
+  }
+}
+
+resource "takoform_worker_version" "site" {
+  name = "site-v1"
+  spec = {
+    worker   = { resource_uid = takoform_module_worker.api.uid }
+    handlers = []
+    assets = {
+      bundle             = { resource_uid = takoform_static_asset_bundle.site.uid }
+      run_worker_first   = false
+      not_found_handling = "none"
+    }
+  }
+}
+```
+
+The manifest URL and digest are immutable on that StaticAssetBundle. Use a new
+bundle and a new WorkerVersion when the manifest changes. The WorkerVersion
+owns serving policy, and the WorkerDeployment selects the version to serve.
 
 For a queue relationship, `takoform_queue_consumer.spec.queue` and `.worker`
 also take exact UIDs:
@@ -302,16 +374,52 @@ name, and generation before the store binds it. Import does not synthesize a
 Create, Operation, or prior private input. Do not use import as an automatic
 orphan-adoption or legacy-state migration path.
 
-For WorkerVersion `required_sensitive_vars`, the caller supplies the exact
-Space/name/input-name map only in the Provider process at apply or same-Operation
-continuation time through `TAKOFORM_V2_PRIVATE_INPUTS_JSON`. The source shape
-and constraints are in [the private-input source note](/docs/private-input-source-v2.md).
-Values do not enter `spec`, HCL resource attributes, Terraform state, the
-intent store, or diagnostics. A fresh Create requires the full map. An explicit
-Update may omit `privateInputs` to retain the Host's prior values; a selected
-map must still match the declaration exactly. A Host `waiting_input` Operation
-requires the entire original map on that same Operation, never a replacement
-Create/Update.
+For `required_sensitive_vars`, supply the exact Space/name/input-name map
+to the Provider process at Apply or same-Operation continuation. Use
+`TAKOFORM_V2_PRIVATE_INPUTS_JSON` for WorkerVersion 0.5.0 or
+`TAKOFORM_V2_CONTAINER_PRIVATE_INPUTS_JSON` for Container 0.2.0. Key the
+Container map by the exact Host API root and store ID before Space and name. See
+[the private-input source note](/docs/private-input-source-v2.md).
+
+For a Runner that supplies a sensitive ephemeral root variable, configure
+`runtime_inputs` with an exact default `space`, `runtime_input_resource`, and
+a plan-stable `runtime_input_nonce`. The omitted `runtime_input_form_url`
+selects WorkerVersion 0.5.0. Container requires the exact
+`https://edge.forms.takoform.com/forms/Container/0.2.0/` URL. Supply an empty
+map at Plan and provide the values only through the ephemeral variable at
+Apply or to continue the original Operation. Use one source for each selected
+Form. Separate Provider aliases can use sources for different Forms in the
+same run.
+
+Keep values out of `spec`, ordinary HCL variables, saved plans, state, journal
+and diagnostics. Fresh Create requires the full declared map. Container Update
+may omit the map when retaining or removing declared names. Adding names or
+replacing values requires the whole new map. A `waiting_input` Operation
+requires the whole original map against that exact Operation. For Container,
+refresh observes the Operation. To continue it, Apply the original public
+configuration with its original private inputs.
+
+### Container 0.2.0
+
+```hcl
+resource "takoform_container" "service" {
+  name = "private-service"
+  spec = {
+    image                   = var.service_image_digest_reference
+    http_port               = 8080
+    health_path             = "/health"
+    workload_revision       = var.service_revision
+    environment             = { APP_MODE = "local" }
+    required_sensitive_vars = ["API_TOKEN"]
+    outbound_internet       = false
+  }
+}
+```
+
+The Host owns the image pull, readiness, private HTTP route, and egress
+enforcement. This mapping manages a standalone Container resource. Binding
+Container 0.2.0 requires an exact WorkerVersion Form that declares this target,
+such as WorkerVersion 0.8.0. The current Provider mounts WorkerVersion 0.5.0.
 
 This source and its local fixture tests do not establish a normal Takosumi
 Runner's store initialization, persistent filesystem custody, private-input

@@ -20,7 +20,7 @@ resources through the HCL dependency graph.
 
 | Use | Provider | Host API | Resources |
 | --- | --- | --- | --- |
-| Current source target / candidate | **5.0.0** | `forms.takoform.com/v2` | 13 exact Edge Form URLs |
+| Current source target / candidate | **5.0.0** | `forms.takoform.com/v2` | 18 exact Edge Form URLs |
 | Deprecated Registry release | **4.1.0** | `forms.takoform.com/v1` | 17 exact Edge Forms |
 
 The default source-built Provider uses v2 and does not support v1. Provider

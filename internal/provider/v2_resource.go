@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/tako0614/terraform-provider-takoform/internal/edgev2"
 	"github.com/tako0614/terraform-provider-takoform/internal/hostv2"
 	"github.com/tako0614/terraform-provider-takoform/internal/intentv2"
 	"github.com/tako0614/terraform-provider-takoform/internal/jsonv2"
@@ -47,17 +48,37 @@ func (r *v2Resource) Configure(_ context.Context, req resource.ConfigureRequest,
 	r.data = data
 }
 
+func (r *v2Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.data == nil || req.Plan.Raw.IsNull() {
+		return
+	}
+	r.modifyDefaultSpace(ctx, req, resp)
+	if r.def.form == edgev2.ContainerURL && !resp.Diagnostics.HasError() {
+		r.planContainerContinuation(ctx, req.State, resp)
+	}
+}
+
 // Resolve only an omitted Resource Space from the configured provider default.
 // An explicitly unknown expression must remain unknown; guessing the default
 // would silently choose a different Host management scope.
-func (r *v2Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if r.data == nil || r.data.space == "" || req.Plan.Raw.IsNull() {
+func (r *v2Resource) modifyDefaultSpace(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.data.space == "" {
 		return
 	}
 	var configured types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("space"), &configured)...)
 	if resp.Diagnostics.HasError() || !configured.IsNull() {
 		return
+	}
+	if r.def.form == edgev2.WorkerCustomDomainURL && !req.State.Raw.IsNull() {
+		previous, stateDiags := v2GetString(ctx, req.State, "space")
+		resp.Diagnostics.Append(stateDiags...)
+		if stateDiags.HasError() {
+			return
+		}
+		if !previous.IsNull() && !previous.IsUnknown() && previous.ValueString() != r.data.space {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("space"))
+		}
 	}
 	resp.Plan = req.Plan
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("space"), types.StringValue(r.data.space))...)
@@ -155,12 +176,12 @@ func (r *v2Resource) target(space, name string) intentv2.Target {
 func (r *v2Resource) discover(ctx context.Context) (hostv2.Discovery, error) {
 	discoveryCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
-	discovery, err := r.data.client.Discover(discoveryCtx)
+	discovery, err := r.data.client.DiscoverAtRoot(discoveryCtx, r.data.hostAPIRoot)
+	if errors.Is(err, hostv2.ErrDiscoveryRootMismatch) {
+		return hostv2.Discovery{}, errors.New("discovered Host API root differs from the initialized store binding; no mutation was attempted")
+	}
 	if err != nil {
 		return hostv2.Discovery{}, errors.New("Host API v2 discovery failed; no v1 fallback or mutation was attempted")
-	}
-	if discovery.BaseURL != r.data.hostAPIRoot {
-		return hostv2.Discovery{}, errors.New("discovered Host API root differs from the initialized store binding; no mutation was attempted")
 	}
 	return discovery, nil
 }
@@ -263,6 +284,20 @@ func (r *v2Resource) Create(ctx context.Context, req resource.CreateRequest, res
 			resp.Diagnostics.AddError("v2 discovery refused", err.Error())
 			return
 		}
+		if r.def.form == edgev2.WorkerCustomDomainURL || r.def.form == edgev2.ContainerURL {
+			// The retained public request was just matched against this plan.
+			// Keep that desired spec available to verify the resumed result.
+			resp.State = tfsdk.State{Schema: req.Plan.Schema, Raw: req.Plan.Raw}
+			accepted := hostv2.Operation{ID: latest.OperationID, ResourceUID: latest.OperationUID, Generation: latest.OperationGeneration}
+			r.writePending(ctx, &resp.State, space, name, accepted, latest.ID, v2WorkerAddress{}, &resp.Diagnostics)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			if latest.Status == intentv2.StatusApplied {
+				r.readCompletedOperation(ctx, latest, &resp.State, &resp.Diagnostics)
+				return
+			}
+		}
 		r.finish(ctx, latest, &resp.State, &resp.Diagnostics, 0, true)
 		return
 	}
@@ -320,7 +355,7 @@ func (r *v2Resource) Create(ctx context.Context, req resource.CreateRequest, res
 		return
 	}
 	resp.State = tfsdk.State{Schema: req.Plan.Schema, Raw: req.Plan.Raw}
-	r.writePending(ctx, &resp.State, space, name, op, intent.ID, &resp.Diagnostics)
+	r.writePending(ctx, &resp.State, space, name, op, intent.ID, v2WorkerAddress{}, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -348,29 +383,18 @@ func v2HasCRUD(operations []string) bool {
 }
 
 func (r *v2Resource) privateInputs(space, name string, spec map[string]any, discovery hostv2.Discovery, support hostv2.Support) (*map[string]string, []string, error) {
-	if r.def.form != "https://edge.forms.takoform.com/forms/WorkerVersion/0.5.0/" {
+	if r.def.form != edgev2.WorkerVersionURL && r.def.form != edgev2.ContainerURL {
 		return nil, nil, nil
 	}
-	var names []string
-	if raw, present := spec["requiredSensitiveVars"]; present {
-		items, ok := raw.([]any)
-		if !ok {
-			return nil, nil, errors.New("required sensitive input names are invalid")
-		}
-		names = make([]string, 0, len(items))
-		for _, item := range items {
-			name, ok := item.(string)
-			if !ok {
-				return nil, nil, errors.New("required sensitive input names are invalid")
-			}
-			names = append(names, name)
-		}
+	names, err := v2PrivateInputNames(spec)
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(names) != 0 && (!discovery.Capabilities.PrivateInputs || !support.PrivateInputs) {
 		return nil, nil, errors.New("Host and exact Form must both advertise private-input support")
 	}
-	values, err := privateinputsv2.Load(space, name, names)
-	if err != nil {
+	values, present, err := r.selectedPrivateInputs(space, name, names)
+	if err != nil || !present && len(names) != 0 {
 		return nil, nil, errors.New("the exact apply-time private-input map is unavailable; no mutation was sent")
 	}
 	if len(names) == 0 {
@@ -379,11 +403,74 @@ func (r *v2Resource) privateInputs(space, name string, spec map[string]any, disc
 	return &values, names, nil
 }
 
+func v2PrivateInputNames(spec map[string]any) ([]string, error) {
+	var names []string
+	if raw, present := spec["requiredSensitiveVars"]; present {
+		items, ok := raw.([]any)
+		if !ok {
+			return nil, errors.New("required sensitive input names are invalid")
+		}
+		names = make([]string, 0, len(items))
+		for _, item := range items {
+			name, ok := item.(string)
+			if !ok {
+				return nil, errors.New("required sensitive input names are invalid")
+			}
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// Keep the established per-resource environment source for non-Runner
+// callers. An explicitly selected ephemeral source never falls back to it.
+func (r *v2Resource) selectedPrivateInputs(space, name string, names []string) (map[string]string, bool, error) {
+	if r.data == nil || r.data.runtimeInputResource == "" {
+		if r.def.form == edgev2.ContainerURL {
+			if r.data == nil {
+				return nil, false, nil
+			}
+			return privateinputsv2.LoadContainerOptional(r.data.hostAPIRoot, r.data.storeID, space, name, names)
+		}
+		return privateinputsv2.LoadOptional(space, name, names)
+	}
+	selectedForm := r.data.runtimeInputFormURL
+	if selectedForm == "" {
+		selectedForm = edgev2.WorkerVersionURL
+	}
+	if r.def.form != selectedForm || (selectedForm != edgev2.WorkerVersionURL && selectedForm != edgev2.ContainerURL) ||
+		space != r.data.space || name != r.data.runtimeInputResource || len(r.data.runtimeInputs) == 0 {
+		return nil, false, nil
+	}
+	invalid := errors.New("selected runtime inputs do not match the exact Form declaration")
+	if len(r.data.runtimeInputs) != len(names) {
+		return nil, false, invalid
+	}
+	values := make(map[string]string, len(names))
+	for _, name := range names {
+		value, ok := r.data.runtimeInputs[name]
+		if _, duplicate := values[name]; !ok || duplicate {
+			return nil, false, invalid
+		}
+		values[name] = value
+	}
+	if selectedForm == edgev2.ContainerURL && !privateinputsv2.ValidContainerValues(values) {
+		return nil, false, invalid
+	}
+	return values, true, nil
+}
+
 func v2Ack(op hostv2.Operation) intentv2.OperationAck {
 	return intentv2.OperationAck{ID: op.ID, ResourceUID: op.ResourceUID, Action: intentv2.Action(op.Action), Generation: op.Generation, Status: op.Status, Effect: op.Effect, RetainUntil: op.RetainUntil}
 }
 
-func (r *v2Resource) writePending(ctx context.Context, state *tfsdk.State, space, name string, op hostv2.Operation, intentID string, diags *diag.Diagnostics) {
+func (r *v2Resource) writePending(ctx context.Context, state *tfsdk.State, space, name string, op hostv2.Operation, intentID string, address v2WorkerAddress, diags *diag.Diagnostics) {
+	if r.def.form == edgev2.WorkerEndpointURL || r.def.form == edgev2.WorkerCustomDomainURL {
+		diags.Append(state.SetAttribute(ctx, path.Root("url"), address.url)...)
+	}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		diags.Append(state.SetAttribute(ctx, path.Root("hostname"), address.hostname)...)
+	}
 	for key, value := range map[string]string{"name": name, "space": space, "uid": op.ResourceUID, "form_url": r.def.form, "host_api_root": r.data.hostAPIRoot, "store_id": r.data.storeID, "intent_id": intentID, "operation_id": op.ID, "phase": "pending"} {
 		diags.Append(state.SetAttribute(ctx, path.Root(key), types.StringValue(value))...)
 	}
@@ -395,10 +482,40 @@ func (r *v2Resource) writeResource(ctx context.Context, state *tfsdk.State, reco
 		diags.AddError("Wrong Host Resource identity", "Host returned a different exact Form or incomplete Resource; state was not adopted")
 		return
 	}
+	if r.def.form == edgev2.ContainerURL && len(record.Output) != 0 {
+		diags.AddError("Invalid Host Container output", "The exact Form requires empty output; state was not adopted")
+		return
+	}
+	var hostname, address string
+	if r.def.form == edgev2.WorkerEndpointURL || r.def.form == edgev2.WorkerCustomDomainURL {
+		form, _ := edgev2.KindForURL(r.def.form)
+		var valid bool
+		hostname, address, valid = v2CanonicalHTTPSAddress(record.Output)
+		if !valid {
+			diags.AddError("Invalid Host "+form+" output", "Expected the canonical HTTPS URL and its matching assigned hostname; state was not adopted")
+			return
+		}
+		previous := r.readWorkerAddress(ctx, *state, diags)
+		if diags.HasError() {
+			return
+		}
+		if !previous.url.IsNull() && !previous.url.IsUnknown() && previous.url.ValueString() != address ||
+			!previous.hostname.IsNull() && !previous.hostname.IsUnknown() && previous.hostname.ValueString() != hostname {
+			diags.AddError("Host "+form+" address changed", "The assigned HTTPS URL is immutable for this exact Resource UID; state was not adopted")
+			return
+		}
+	}
 	specValue, err := v2StateSpec(ctx, r.def, record.Spec)
 	if err != nil {
 		diags.AddError("Invalid Host Resource spec", err.Error())
 		return
+	}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		specValue, err = r.customDomainDesiredState(ctx, *state, record, hostname, specValue.(types.Object))
+		if err != nil {
+			diags.AddError("Invalid Host WorkerCustomDomain binding", err.Error()+"; state was not adopted")
+			return
+		}
 	}
 	for key, value := range map[string]string{"name": record.Name, "space": record.Space, "uid": record.UID, "form_url": r.def.form, "host_api_root": r.data.hostAPIRoot, "store_id": r.data.storeID, "intent_id": intentID, "operation_id": operationID, "phase": record.Phase} {
 		if value == "" && (key == "intent_id" || key == "operation_id") {
@@ -410,6 +527,12 @@ func (r *v2Resource) writeResource(ctx context.Context, state *tfsdk.State, reco
 	diags.Append(state.SetAttribute(ctx, path.Root("generation"), types.Int64Value(record.Generation))...)
 	if specValue != nil {
 		diags.Append(state.SetAttribute(ctx, path.Root("spec"), specValue)...)
+	}
+	if address != "" {
+		diags.Append(state.SetAttribute(ctx, path.Root("url"), types.StringValue(address))...)
+	}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		diags.Append(state.SetAttribute(ctx, path.Root("hostname"), types.StringValue(hostname))...)
 	}
 	if record.Offering == nil {
 		diags.Append(state.SetAttribute(ctx, path.Root("offering_id"), types.StringNull())...)
@@ -430,7 +553,7 @@ func v2DeletedResourceStatus(err error) (int, bool) {
 	return 0, false
 }
 
-func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *tfsdk.State, diags *diag.Diagnostics, initialDelay int64, reportFailure bool) {
+func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *tfsdk.State, diags *diag.Diagnostics, initialDelay int64, applying bool) {
 	if initialDelay > 0 {
 		if err := v2Wait(ctx, initialDelay); err != nil {
 			diags.AddError("v2 Operation still pending", "Context ended before the Host retry delay; retained intent and UID must be reconciled")
@@ -442,6 +565,15 @@ func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *
 		diags.AddError("Accepted v2 Operation unavailable or inconsistent", "The recorded Operation could not be read with its original UID, action, and generation. Reconcile it under the original principal; do not send another Resource mutation.")
 		return
 	}
+	if r.def.form == edgev2.ContainerURL && !applying && op.Status != "succeeded" && op.Status != "failed" {
+		detail := "Refresh observed the exact accepted Operation and kept its state and intent."
+		if op.Status == "waiting_input" && len(intent.PrivateInputNames) != 0 {
+			detail += " An explicit Apply with the original public request and private inputs can continue this Operation."
+		}
+		diags.AddWarning("v2 Container Operation still pending", detail)
+		return
+	}
+	containerInputContinued := false
 	for op.Status != "succeeded" && op.Status != "failed" {
 		if op.Status == "waiting_input" {
 			// Only the original apply-time map may continue this Operation. Never
@@ -450,8 +582,12 @@ func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *
 				diags.AddError("v2 Operation waits for private inputs", "The original map is unavailable; continue this exact Operation with operator assistance")
 				return
 			}
-			values, err := privateinputsv2.Load(intent.Target.Space, intent.Target.Name, intent.PrivateInputNames)
-			if err != nil {
+			if r.def.form == edgev2.ContainerURL && (containerInputContinued || !v2ContainerContinuationNamesMatch(op, intent.PrivateInputNames)) {
+				diags.AddError("v2 Container private-input continuation refused", "Reconcile the exact Operation and its requested names before supplying private inputs again")
+				return
+			}
+			values, present, err := r.selectedPrivateInputs(intent.Target.Space, intent.Target.Name, intent.PrivateInputNames)
+			if err != nil || !present {
 				diags.AddError("v2 original private inputs unavailable", "Continue the exact Operation only after the original apply-time map is present")
 				return
 			}
@@ -459,6 +595,7 @@ func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *
 				diags.AddError("v2 private-input continuation uncertain", "Read and reconcile the same Operation; do not issue a new mutation")
 				return
 			}
+			containerInputContinued = r.def.form == edgev2.ContainerURL
 		}
 		if err := v2Wait(ctx, op.RetryAfterSeconds); err != nil {
 			diags.AddError("v2 Operation still pending", "Context ended before the accepted Operation settled; retained intent and UID must be reconciled")
@@ -488,6 +625,19 @@ func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *
 		}
 		observation = intentv2.ResourceObservation{Present: true, Path: "/resources/" + record.UID, StatusCode: 200, UID: record.UID, Form: record.Form, Space: record.Space, Name: record.Name, Generation: record.Generation, Phase: record.Phase}
 	}
+	var intentID, operationID string
+	if op.Status == "failed" {
+		intentID, operationID = intent.ID, op.ID
+	}
+	var validatedState *tfsdk.State
+	if (r.def.form == edgev2.WorkerCustomDomainURL || r.def.form == edgev2.ContainerURL) && observation.Present {
+		candidate := *state
+		r.writeResource(ctx, &candidate, record, intentID, operationID, diags)
+		if diags.HasError() {
+			return
+		}
+		validatedState = &candidate
+	}
 	_, err = r.data.store.Complete(ctx, intent.ID, intentv2.CompletionEvidence{Operation: v2Ack(op), Resource: observation})
 	if err != nil {
 		diags.AddError("v2 completion custody refused", "The durable store rejected the exact Operation/Resource evidence; state was not advanced")
@@ -497,16 +647,18 @@ func (r *v2Resource) finish(ctx context.Context, intent intentv2.Intent, state *
 		state.RemoveResource(ctx)
 		return
 	}
+	if validatedState != nil {
+		*state = *validatedState
+	} else {
+		r.writeResource(ctx, state, record, intentID, operationID, diags)
+	}
 	if op.Status == "failed" {
-		r.writeResource(ctx, state, record, intent.ID, op.ID, diags)
-		if reportFailure {
+		if applying {
 			diags.AddError("v2 Operation failed with retained UID", "The Host retains this UID/name and any known partial effects. Use an explicit update or delete on this same UID; no new Create is safe.")
 		} else {
 			diags.AddWarning("v2 Operation failed with retained UID", "The Host retains this UID/name and any known partial effects. Use an explicit update or delete on this same UID; no new Create is safe.")
 		}
-		return
 	}
-	r.writeResource(ctx, state, record, "", "", diags)
 }
 
 func v2Wait(ctx context.Context, seconds int64) error {

@@ -7,7 +7,7 @@ provides the endpoint, Space, authentication, and service implementation.
 
 | Use | Provider | Host API | Resource mappings |
 | --- | --- | --- | --- |
-| Current source target / candidate | **5.0.0** | `forms.takoform.com/v2` | 13 exact Edge Form URLs |
+| Current source target / candidate | **5.0.0** | `forms.takoform.com/v2` | 18 exact Edge Form URLs |
 | Deprecated Registry release | **4.1.0** | `forms.takoform.com/v1` | 17 Edge Forms |
 
 The default source-built Provider uses Host API v2; the v1 client is deprecated
@@ -21,7 +21,7 @@ translated to Provider 5.**
 ## Current path: evaluate Provider 5 source
 
 Use the [Provider 5 consumer reference](/docs/provider-host-api-v2-source.html)
-for the current v2 schema, thirteen mappings, local or remote private-store
+for the current v2 schema, eighteen mappings, local or remote private-store
 custody, import, and lifecycle boundaries. The Host must independently support
 `forms.takoform.com/v2` and each exact Form URL.
 

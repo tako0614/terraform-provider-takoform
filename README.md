@@ -9,7 +9,7 @@ and connect resources through the normal HCL dependency graph.
 
 | Version | Host API | Resource mappings | Start here |
 | --- | --- | --- | --- |
-| **5.0.0**, source target / candidate | `forms.takoform.com/v2` | 13 exact Edge Form URLs | [Provider 5 consumer reference](docs/provider-host-api-v2-source.md) |
+| **5.0.0**, source target / candidate | `forms.takoform.com/v2` | 18 exact Edge Form URLs | [Provider 5 consumer reference](docs/provider-host-api-v2-source.md) |
 | **4.1.0**, Registry-published legacy | `forms.takoform.com/v1` | 17 exact Edge Forms | [Legacy getting-started guide](docs/getting-started.md) · [日本語](docs/ja/getting-started.md) |
 
 The default source-built Provider uses Host API v2. Host API v1 and Registry

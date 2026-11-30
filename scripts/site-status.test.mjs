@@ -479,7 +479,7 @@ describe("Provider target and Registry publication derivation", () => {
     entry.registryReadback.registry.downloadUrl =
       "https://registry.terraform.io/v1/providers/tako0614/takoform/5.0.0/download/linux/amd64";
     entry.registryReadback.installation.providerVersion = "5.0.0";
-    entry.registryReadback.installation.resourceSchemaCount = 13;
+    entry.registryReadback.installation.resourceSchemaCount = 18;
     patch(entry);
     ledger.entries.push(entry);
     write(root, ledgerPath, ledger);
@@ -521,7 +521,7 @@ describe("Provider target and Registry publication derivation", () => {
   test("published v5 refuses malformed proof, URL roster, or schema count without v4 fallback", () => {
     for (const patch of [
       (entry) => { entry.registryReadback.registry.downloadUrl = "https://invalid.example/5.0.0"; },
-      (entry) => { entry.registryReadback.installation.resourceSchemaCount = 17; },
+      (entry) => { entry.registryReadback.installation.resourceSchemaCount = 19; },
       (entry) => { entry.registryReadback.installation.schemaSha256 = "bad"; },
     ]) {
       expect(() => fixture((root) => {
@@ -536,15 +536,16 @@ describe("Provider target and Registry publication derivation", () => {
       candidate.forms.pop();
       write(root, pathToCandidate, candidate);
       return deriveSiteStatusFacts(root);
-    })).toThrow(/exact 13-URL Provider 5\.0\.0 candidate contract/u);
+    })).toThrow(/exact 18-URL Provider 5\.0\.0 candidate contract/u);
     expect(() => fixture((root) => {
       appendV5Readback(root);
       const pathToCandidate = "release/candidates/provider-v5.0.0-form-identities.json";
       const candidate = read(root, pathToCandidate);
-      candidate.forms[0].formURL = candidate.forms[0].formURL.replace("0.2.0/", "0.2.1/");
+      const queue = candidate.forms.find((form) => form.resourceType === "takoform_at_least_once_queue");
+      queue.formURL = queue.formURL.replace("0.2.0/", "0.2.1/");
       write(root, pathToCandidate, candidate);
       return deriveSiteStatusFacts(root);
-    })).toThrow(/exact 13-URL Provider 5\.0\.0 candidate contract/u);
+    })).toThrow(/exact 18-URL Provider 5\.0\.0 candidate contract/u);
   });
 
   test("a descriptor alone does not promote published availability", () => {

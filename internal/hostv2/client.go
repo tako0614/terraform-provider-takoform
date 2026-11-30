@@ -35,8 +35,9 @@ type Client struct {
 	token      string
 	httpClient *http.Client
 
-	discoverMu sync.Mutex
-	mu         sync.RWMutex
+	// Readers must see the result of an entire discovery refresh, never its
+	// temporary reset while an independent resource is negotiating.
+	discoverMu sync.RWMutex
 	discovery  Discovery
 	baseURL    string
 	discovered bool
@@ -56,13 +57,28 @@ func New(endpoint, token string, httpClient *http.Client) *Client {
 // Discover validates the unauthenticated v2 discovery document and stores its
 // exact same-origin API base URL for subsequent requests.
 func (c *Client) Discover(ctx context.Context) (Discovery, error) {
+	return c.discover(ctx, "")
+}
+
+// ErrDiscoveryRootMismatch means the validated discovery document does not match
+// the API root to which the caller has bound its durable intent store.
+var ErrDiscoveryRootMismatch = errors.New("takoform v2: discovered API root differs from the configured root")
+
+// DiscoverAtRoot only publishes discovery metadata for the caller's exact API
+// root. Same-origin validation alone cannot select another API at that origin.
+func (c *Client) DiscoverAtRoot(ctx context.Context, root string) (Discovery, error) {
+	if root == "" {
+		return Discovery{}, ErrDiscoveryRootMismatch
+	}
+	return c.discover(ctx, root)
+}
+
+func (c *Client) discover(ctx context.Context, root string) (Discovery, error) {
 	c.discoverMu.Lock()
 	defer c.discoverMu.Unlock()
-	c.mu.Lock()
 	c.discovery = Discovery{}
 	c.baseURL = ""
 	c.discovered = false
-	c.mu.Unlock()
 
 	origin, err := c.endpointOrigin()
 	if err != nil {
@@ -90,11 +106,12 @@ func (c *Client) Discover(ctx context.Context) (Discovery, error) {
 	if err := validateDiscovery(discovery, origin); err != nil {
 		return Discovery{}, err
 	}
-	c.mu.Lock()
+	if root != "" && discovery.BaseURL != root {
+		return Discovery{}, ErrDiscoveryRootMismatch
+	}
 	c.discovery = discovery
 	c.baseURL = discovery.BaseURL
 	c.discovered = true
-	c.mu.Unlock()
 	return discovery, nil
 }
 
@@ -504,8 +521,8 @@ type oneShotEmptyReader struct{}
 func (oneShotEmptyReader) Read([]byte) (int, error) { return 0, io.EOF }
 
 func (c *Client) apiBase() (string, Discovery, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.discoverMu.RLock()
+	defer c.discoverMu.RUnlock()
 	if !c.discovered {
 		return "", Discovery{}, errors.New("takoform v2: Discover must succeed before API requests")
 	}

@@ -30,11 +30,7 @@ func configureV2ProcessTokenAt(t *testing.T, token any, storePath, endpoint, hos
 	candidate := New("test")()
 	var schemaResponse frameworkprovider.SchemaResponse
 	candidate.Schema(context.Background(), frameworkprovider.SchemaRequest{}, &schemaResponse)
-	typesByName := map[string]tftypes.Type{
-		"endpoint": tftypes.String, "host_api_root": tftypes.String, "space": tftypes.String,
-		"token": tftypes.String, "store_path": tftypes.String, "intent_store_slot": tftypes.String, "store_id": tftypes.String,
-	}
-	raw := tftypes.NewValue(tftypes.Object{AttributeTypes: typesByName}, map[string]tftypes.Value{
+	raw := v2TestProviderConfigRaw(t, schemaResponse, map[string]tftypes.Value{
 		"endpoint":          tftypes.NewValue(tftypes.String, endpoint),
 		"host_api_root":     tftypes.NewValue(tftypes.String, hostAPIRoot),
 		"space":             tftypes.NewValue(tftypes.String, "team-a"),

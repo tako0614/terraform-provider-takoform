@@ -15,7 +15,7 @@ typed configuration, state, and import.
 | Deprecated Registry release | 4.1.0 published | `forms.takoform.com/v1` | [Legacy getting started](getting-started.md) · [日本語](ja/getting-started.md) |
 
 The default source-built plugin uses v2 and has a different schema and
-thirteen exact Form URLs. Provider 4.1.0 is a published legacy v1 client and is
+eighteen exact Form URLs. Provider 4.1.0 is a published legacy v1 client and is
 unsupported by the default Provider 5 entrypoint. The resource pages below
 describe that v4 mapping. Provider SemVer, Form definitions, and Host support
 are independent.
@@ -23,7 +23,7 @@ are independent.
 ## Provider 5.0.0 (current Host API v2 source)
 
 Provider 5.0.0 is a fresh-install source target for Host API
-`forms.takoform.com/v2` and thirteen exact Edge Forms. Registry availability is
+`forms.takoform.com/v2` and eighteen exact Edge Forms. Registry availability is
 determined by the live listing and exact-version readback, not this reference.
 Check both before installing or pinning 5.0.0. Until then, evaluate the source
 checkout or a local build rather than attempting Registry installation. This
@@ -36,7 +36,7 @@ verifies a separate migration.
 The v2 wire namespace is `forms.takoform.com/v2`; it is separate from each
 versioned Form URL. For example, the exact
 [ModuleWorker 0.3.0 Form](https://edge.forms.takoform.com/forms/ModuleWorker/0.3.0/)
-is one of the thirteen URLs mounted by Provider 5.0.0.
+is one of the eighteen URLs mounted by Provider 5.0.0.
 
 The v5 configuration and lifecycle boundaries are in the
 [Provider 5 consumer reference](provider-host-api-v2-source.md). The HCL below

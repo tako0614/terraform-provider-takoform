@@ -1,4 +1,4 @@
-// Package privateinputsv2 reads caller-supplied WorkerVersion private inputs
+// Package privateinputsv2 reads caller-supplied Form private inputs
 // for an exact Host v2 Space/resource pair. It does not persist or transmit
 // values and does not decide whether a Host accepts them.
 package privateinputsv2
@@ -16,6 +16,8 @@ const (
 	// EnvironmentVariable contains a JSON object nested by Host Space, resource
 	// name, and WorkerVersion private-input name.
 	EnvironmentVariable = "TAKOFORM_V2_PRIVATE_INPUTS_JSON"
+	// ContainerEnvironmentVariable isolates Container values from WorkerVersion.
+	ContainerEnvironmentVariable = "TAKOFORM_V2_CONTAINER_PRIVATE_INPUTS_JSON"
 
 	// MaxDocumentBytes bounds the process-local JSON source.
 	MaxDocumentBytes = 1 << 20
@@ -55,8 +57,48 @@ func loadSelected(space, resourceName string, expectedNames []string) (map[strin
 	if !validHostIdentifier(space) || !validHostIdentifier(resourceName) || !validExpectedNames(expectedNames) {
 		return nil, false, errInvalidSource
 	}
+	root, present, err := readInputDocument(EnvironmentVariable)
+	if err != nil || !present {
+		return nil, present, err
+	}
+	return selectInputs(root, space, resourceName, expectedNames, validPrivateValue)
+}
 
-	raw, present := os.LookupEnv(EnvironmentVariable)
+// LoadContainerOptional selects the dedicated process-local source and validates
+// the Container Form's value bounds without forwarding or persisting it.
+func LoadContainerOptional(hostRoot, scope, space, resourceName string, expectedNames []string) (map[string]string, bool, error) {
+	if hostRoot == "" || scope == "" {
+		return nil, false, errInvalidSource
+	}
+	root, present, err := readInputDocument(ContainerEnvironmentVariable)
+	if err != nil || !present {
+		return nil, present, err
+	}
+	rawHost, present := root[hostRoot]
+	if !present {
+		return nil, false, nil
+	}
+	host, ok := rawHost.(map[string]any)
+	if !ok {
+		return nil, false, errInvalidSource
+	}
+	rawScope, present := host[scope]
+	if !present {
+		return nil, false, nil
+	}
+	selectedScope, ok := rawScope.(map[string]any)
+	if !ok {
+		return nil, false, errInvalidSource
+	}
+	values, present, err := selectInputs(selectedScope, space, resourceName, expectedNames, validContainerValue)
+	if err != nil || present && !ValidContainerValues(values) {
+		return nil, false, errInvalidSource
+	}
+	return values, present, nil
+}
+
+func readInputDocument(variable string) (map[string]any, bool, error) {
+	raw, present := os.LookupEnv(variable)
 	if !present {
 		return nil, false, nil
 	}
@@ -69,7 +111,14 @@ func loadSelected(space, resourceName string, expectedNames []string) (map[strin
 		return nil, false, errInvalidSource
 	}
 	root, ok := value.(map[string]any)
-	if !ok || !validDocumentShape(root) {
+	if !ok {
+		return nil, false, errInvalidSource
+	}
+	return root, true, nil
+}
+
+func selectInputs(root map[string]any, space, resourceName string, expectedNames []string, validValue func(string) bool) (map[string]string, bool, error) {
+	if !validHostIdentifier(space) || !validHostIdentifier(resourceName) || !validExpectedNames(expectedNames) || !validDocumentShape(root, validValue) {
 		return nil, false, errInvalidSource
 	}
 
@@ -103,7 +152,7 @@ func loadSelected(space, resourceName string, expectedNames []string) (map[strin
 			return nil, false, errInvalidSource
 		}
 		value, ok := rawValue.(string)
-		if !ok || !validPrivateValue(value) {
+		if !ok || !validValue(value) {
 			return nil, false, errInvalidSource
 		}
 		selected[name] = value
@@ -159,7 +208,27 @@ func validPrivateValue(value string) bool {
 	return len(value) > 0 && len(value) <= MaxValueBytes && utf8.ValidString(value) && !strings.ContainsRune(value, '\x00')
 }
 
-func validDocumentShape(root map[string]any) bool {
+func validContainerValue(value string) bool {
+	return len(value) > 0 && len(value) <= 65536 && utf8.ValidString(value) &&
+		utf8.RuneCountInString(value) <= 16384 && !strings.ContainsRune(value, 0)
+}
+
+// ValidContainerValues checks the frozen Form bounds for one exact input map.
+func ValidContainerValues(values map[string]string) bool {
+	total := 0
+	for _, value := range values {
+		if !validContainerValue(value) {
+			return false
+		}
+		total += len(value)
+		if total > 65536 {
+			return false
+		}
+	}
+	return true
+}
+
+func validDocumentShape(root map[string]any, validValue func(string) bool) bool {
 	for space, rawResources := range root {
 		if !validHostIdentifier(space) {
 			return false
@@ -181,7 +250,7 @@ func validDocumentShape(root map[string]any) bool {
 					return false
 				}
 				value, ok := rawValue.(string)
-				if !ok || !validPrivateValue(value) {
+				if !ok || !validValue(value) {
 					return false
 				}
 			}

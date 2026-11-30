@@ -7,7 +7,7 @@ Host の接続先、Space、認証情報、サービスの実装は選択した 
 
 | 用途 | Provider | Host API | 対応する resource |
 | --- | --- | --- | --- |
-| 現行の source target / candidate | **5.0.0** | `forms.takoform.com/v2` | exact Edge Form URL 13 種 |
+| 現行の source target / candidate | **5.0.0** | `forms.takoform.com/v2` | exact Edge Form URL 18 種 |
 | 非推奨の Registry 公開版 | **4.1.0** | `forms.takoform.com/v1` | Edge Form 17 種 |
 
 通常の source build で使う Provider は Host API v2 です。v1 client は非推奨で、default
@@ -20,7 +20,7 @@ entrypoint ではサポートされません。4.1.0 の Registry 公開は
 ## 現行の source path: Provider 5 を評価する
 
 [Provider 5 consumer reference（英語）](/docs/provider-host-api-v2-source.html)に、現行の v2 schema、
-13 種の対応表、local / remote private-store の設定、import、lifecycle の境界をまとめています。
+18 種の対応表、local / remote private-store の設定、import、lifecycle の境界をまとめています。
 Host は `forms.takoform.com/v2` と exact Form URL に独立して対応している必要があります。
 
 ## 非推奨の Registry 公開版 Provider 4.1.0

@@ -4523,7 +4523,7 @@ export function providerReleaseBody(descriptor) {
     validateProvider5ReleaseDescriptor(descriptor);
     return (
       `Signed deterministic Takoform Provider v${descriptor.version} release. Provider publication does not publish a Host API or any Form URL.\n\n` +
-      `Breaking upgrade from Provider v4.1.0: this Provider uses Host API forms.takoform.com/v2 and the thirteen exact published Edge Form URLs pinned in release/candidates/provider-v${descriptor.version}-form-identities.json. Provider v4.1.0 state must remain on v4.1.0 or be explicitly removed under its own lifecycle before a fresh v5 install; there is no automatic v1-to-v2 state, Form, or API translation. Initialize and retain the v2 private intent store and its caller scope before configuration; unresolved pre-ACK intent is a halt, not permission for a new mutation key. See docs/provider-host-api-v2-source.md.\n\n` +
+      `Breaking upgrade from Provider v4.1.0: this Provider uses Host API forms.takoform.com/v2 and the exact published Edge Form URLs pinned in release/candidates/provider-v${descriptor.version}-form-identities.json. Provider v4.1.0 state must remain on v4.1.0 or be explicitly removed under its own lifecycle before a fresh v5 install; there is no automatic v1-to-v2 state, Form, or API translation. Initialize and retain the v2 private intent store and its caller scope before configuration; unresolved pre-ACK intent is a halt, not permission for a new mutation key. See docs/provider-host-api-v2-source.md.\n\n` +
       `Publisher source github.com/tako0614/takoform-forms at ${descriptor.formPublisherCommit}; this candidate does not assert live Host support, artifact availability, or Registry publication.`
     );
   }

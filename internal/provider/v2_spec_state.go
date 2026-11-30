@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -41,6 +42,10 @@ func v2SpecFromPlan(ctx context.Context, plan tfsdk.Plan, def v2FormDef) (map[st
 	if value.IsNull() || value.IsUnknown() {
 		return nil, errors.New("typed spec must be known")
 	}
+	return v2SpecFromValue(ctx, value, def)
+}
+
+func v2SpecFromValue(ctx context.Context, value types.Object, def v2FormDef) (map[string]any, error) {
 	result, err := v2ObjectToWire(ctx, value, def.spec)
 	if err != nil {
 		return nil, err
@@ -49,8 +54,12 @@ func v2SpecFromPlan(ctx context.Context, plan tfsdk.Plan, def v2FormDef) (map[st
 	if err != nil {
 		return nil, errors.New("typed spec cannot be encoded as strict JSON")
 	}
-	if _, err := edgev2.Decode(def.form, encoded); err != nil {
+	decoded, err := edgev2.Decode(def.form, encoded)
+	if err != nil {
 		return nil, errors.New("typed public spec does not match the exact Form")
+	}
+	if domain, ok := decoded.(*edgev2.WorkerCustomDomainSpec); ok {
+		result["hostname"], _ = edgev2.CanonicalCustomDomainHostname(domain.Hostname)
 	}
 	return result, nil
 }
@@ -119,6 +128,16 @@ func v2ValueToWire(ctx context.Context, value attr.Value, attribute schema.Attri
 		return v2CollectionToWire(ctx, v.Elements(), attribute, false)
 	case types.Set:
 		return v2CollectionToWire(ctx, v.Elements(), attribute, true)
+	case types.Map:
+		out := make(map[string]any, len(v.Elements()))
+		for name, value := range v.Elements() {
+			str, ok := value.(types.String)
+			if !ok || str.IsNull() || str.IsUnknown() {
+				return nil, errors.New("string map values must be wholly known")
+			}
+			out[name] = str.ValueString()
+		}
+		return out, nil
 	default:
 		return nil, errors.New("unsupported typed spec attribute")
 	}
@@ -174,6 +193,15 @@ func v2StateSpec(ctx context.Context, def v2FormDef, spec map[string]any) (attr.
 	}
 	if def.spec == nil {
 		return nil, nil
+	}
+	if def.form == edgev2.ContainerURL {
+		spec = maps.Clone(spec)
+		if _, present := spec["environment"]; !present {
+			spec["environment"] = map[string]any{}
+		}
+		if _, present := spec["outboundInternet"]; !present {
+			spec["outboundInternet"] = false
+		}
 	}
 	return v2ObjectFromWire(ctx, def.spec, spec)
 }
@@ -257,6 +285,24 @@ func v2ValueFromWire(ctx context.Context, attribute schema.Attribute, wire any) 
 			return nil, errors.New("expected boolean")
 		}
 		return types.BoolValue(value), nil
+	case schema.MapAttribute:
+		object, ok := wire.(map[string]any)
+		if !ok {
+			return nil, errors.New("expected string map")
+		}
+		values := make(map[string]attr.Value, len(object))
+		for name, raw := range object {
+			value, ok := raw.(string)
+			if !ok {
+				return nil, errors.New("expected string map")
+			}
+			values[name] = types.StringValue(value)
+		}
+		result, diags := types.MapValue(typed.ElementType, values)
+		if diags.HasError() {
+			return nil, errors.New("invalid string map")
+		}
+		return result, nil
 	case schema.SingleNestedAttribute:
 		object, ok := wire.(map[string]any)
 		if !ok {
@@ -380,6 +426,8 @@ func v2Null(t attr.Type) attr.Value {
 		return types.ListNull(typed.ElemType)
 	case basetypes.SetType:
 		return types.SetNull(typed.ElemType)
+	case basetypes.MapType:
+		return types.MapNull(typed.ElemType)
 	default:
 		panic("unsupported v2 schema type")
 	}

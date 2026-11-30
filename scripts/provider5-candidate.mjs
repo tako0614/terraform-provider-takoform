@@ -7,10 +7,10 @@ import { readCurrentProviderRelease } from "./provider-release-descriptor.mjs";
 
 const CANDIDATE_FORMAT = "takoform.provider-candidate-form-urls@v1";
 const URL_PREFIX = "https://edge.forms.takoform.com/forms/";
-// SHA-256 of JSON.stringify(sorted thirteen URL strings) selected from
-// takoform-forms cfd376b724803dd2e5d112669b84589c0de517e0
+// SHA-256 of JSON.stringify(sorted eighteen URL strings) selected from
+// takoform-forms 226518b42f6413e7c42dc291c2c9c147b6f96017
 // spec/forms.freeze.json. This is independent of the Provider source parser.
-const PUBLISHED_URL_ROSTER_SHA256 = "bccbbc829927857e108f4827814311bdbefef27b9780ad8fb2ca7d22c5cc39ca";
+const PUBLISHED_URL_ROSTER_SHA256 = "8ba7d6fa0c4e6364a40cdb3d41619f65bde3b23a0b88fa0426c2b2c0e49fcff9";
 
 function fail(message) { throw new Error(`Provider 5 candidate: ${message}`); }
 function read(root, path) { return readFileSync(join(root, path), "utf8"); }
@@ -26,12 +26,12 @@ export function deriveProvider5Candidate(root) {
     .map((match) => [match[1], match[2]]));
   const forms = [...schema.matchAll(/^\s*\{"(takoform_[a-z0-9_]+)", edgev2\.([A-Za-z][A-Za-z0-9]+URL),/gmu)]
     .map((match) => ({ resourceType: match[1], formURL: urls.get(match[2]) }));
-  if (urls.size !== 13 || forms.length !== 13 ||
-      new Set(forms.map((form) => form.resourceType)).size !== 13 ||
-      new Set(forms.map((form) => form.formURL)).size !== 13 ||
+  if (urls.size !== 18 || forms.length !== 18 ||
+      new Set(forms.map((form) => form.resourceType)).size !== 18 ||
+      new Set(forms.map((form) => form.formURL)).size !== 18 ||
       forms.some((form) => !form.formURL?.startsWith(URL_PREFIX)) ||
       forms.some((form) => !/^https:\/\/edge\.forms\.takoform\.com\/forms\/([A-Za-z][A-Za-z0-9]*)\/[0-9]+\.[0-9]+\.[0-9]+\/$/u.test(form.formURL))) {
-    fail("registered source does not map exactly thirteen unique published Edge URLs");
+    fail("registered source does not map exactly eighteen unique published Edge URLs");
   }
   const sourceURLs = [...urls.values()].sort();
   if (createHash("sha256").update(JSON.stringify(sourceURLs)).digest("hex") !== PUBLISHED_URL_ROSTER_SHA256) {

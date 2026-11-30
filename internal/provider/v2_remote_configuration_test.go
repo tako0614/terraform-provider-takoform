@@ -18,18 +18,28 @@ import (
 	"github.com/tako0614/terraform-provider-takoform/internal/intentv2"
 )
 
+func v2TestProviderConfigRaw(t *testing.T, schemaResponse frameworkprovider.SchemaResponse, values map[string]tftypes.Value) tftypes.Value {
+	t.Helper()
+	object, ok := schemaResponse.Schema.Type().TerraformType(context.Background()).(tftypes.Object)
+	if !ok {
+		t.Fatal("provider configuration schema is not an object")
+	}
+	for name, attributeType := range object.AttributeTypes {
+		if _, supplied := values[name]; !supplied {
+			values[name] = tftypes.NewValue(attributeType, nil)
+		}
+	}
+	return tftypes.NewValue(object, values)
+}
+
 func configureV2Store(t *testing.T, storePath, slot any) frameworkprovider.ConfigureResponse {
 	t.Helper()
 	candidate := &v2Provider{}
 	var schemaResponse frameworkprovider.SchemaResponse
 	candidate.Schema(context.Background(), frameworkprovider.SchemaRequest{}, &schemaResponse)
-	typesByName := map[string]tftypes.Type{
-		"endpoint": tftypes.String, "host_api_root": tftypes.String, "space": tftypes.String,
-		"token": tftypes.String, "store_path": tftypes.String, "intent_store_slot": tftypes.String, "store_id": tftypes.String,
-	}
 	request := frameworkprovider.ConfigureRequest{Config: tfsdk.Config{
 		Schema: schemaResponse.Schema,
-		Raw: tftypes.NewValue(tftypes.Object{AttributeTypes: typesByName}, map[string]tftypes.Value{
+		Raw: v2TestProviderConfigRaw(t, schemaResponse, map[string]tftypes.Value{
 			"endpoint":          tftypes.NewValue(tftypes.String, "https://host.example"),
 			"host_api_root":     tftypes.NewValue(tftypes.String, "https://host.example/custom/api"),
 			"space":             tftypes.NewValue(tftypes.String, "team-a"),
