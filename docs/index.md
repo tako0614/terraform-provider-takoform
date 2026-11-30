@@ -90,7 +90,7 @@ A source tag or local build alone is not evidence of Registry publication.
 ## Deprecated published Provider 4.1.0 (Host API v1)
 
 Provider 4.1.0 is published at
-`registry.terraform.io/tako0614/takoform` and registers 18 exact Edge Forms
+`registry.terraform.io/tako0614/takoform` and registers 17 exact Edge Forms
 selected from `github.com/tako0614/takoform-forms`. Its Host API lane is
 `forms.takoform.com/v1`. Provider 3.0.0 remains immutable 31-Form aggregate
 history; it has a separate [migration boundary](../release/migrations/v3-to-v4.md).
