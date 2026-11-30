@@ -155,3 +155,81 @@ func TestV2ArtifactRevisionsRefuseDirectUpdateBeforeIntent(t *testing.T) {
 		})
 	}
 }
+
+func TestV2StaticAssetReplacementDeletesOldUID(t *testing.T) {
+	const form = edgev2.StaticAssetBundleURL
+	ctx := context.Background()
+	var deleted atomic.Bool
+	var deleteCalls, wrongMutations atomic.Int32
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == hostv2.DiscoveryPath:
+			_ = json.NewEncoder(w).Encode(hostv2.Discovery{
+				API: hostv2.APIVersion, BaseURL: server.URL + "/api/v2", Documentation: "https://host.example/docs",
+				Authentication: hostv2.Authentication{Schemes: []string{"Bearer"}, Documentation: "https://host.example/auth"},
+				Limits:         hostv2.Limits{MaxRequestBytes: 65536, MaxPageSize: 50, ReplayWindowSeconds: 3600},
+			})
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/resources/uid-old":
+			if deleted.Load() {
+				v2WriteNotFound(w)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"uid": "uid-old", "form": form, "space": "prod", "name": "site-assets", "generation": 1,
+				"observedGeneration": 1, "observedAt": "2026-11-30T00:00:00Z", "phase": "idle",
+				"spec": map[string]any{"artifact": map[string]any{
+					"url": "https://artifacts.example/old", "sha256": strings.Repeat("a", 64),
+				}}, "observed": map[string]any{}, "output": map[string]any{}, "lastOperation": "op-original",
+			})
+		case req.Method == http.MethodDelete && req.URL.Path == "/api/v2/resources/uid-old":
+			if req.Header.Get("Takoform-Expected-Generation") != "1" || req.Header.Get("Idempotency-Key") == "" {
+				t.Errorf("old UID Delete lacked generation or idempotency fence")
+			}
+			deleteCalls.Add(1)
+			deleted.Store(true)
+			w.Header().Set("Location", server.URL+"/api/v2/operations/op-delete")
+			v2WriteOperationFor(w, "op-delete", "uid-old", "delete", 2, "succeeded", "complete")
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/operations/op-delete":
+			v2WriteOperationFor(w, "op-delete", "uid-old", "delete", 2, "succeeded", "complete")
+		default:
+			wrongMutations.Add(1)
+			t.Errorf("replacement targeted another Host resource: %s %s", req.Method, req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+
+	data := v2TestData(t, server)
+	r, schema := v2TestResource(t, data, form)
+	target := r.target("prod", "site-assets")
+	if _, err := data.store.BindImportedResource(ctx, intentv2.ImportRequest{Target: target, UID: "uid-old", Form: form, Evidence: intentv2.ImportEvidence{
+		HostAPI: data.hostAPIRoot, Path: "/resources/uid-old", StatusCode: 200, UID: "uid-old", Form: form,
+		Space: "prod", Name: "site-assets", Generation: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	oldState := tfsdk.State{Schema: schema.Schema, Raw: v2RawState(t, schema)}
+	for key, value := range map[string]string{
+		"name": "site-assets", "space": "prod", "uid": "uid-old", "form_url": form,
+		"host_api_root": data.hostAPIRoot, "store_id": data.storeID, "phase": "idle",
+	} {
+		if diags := oldState.SetAttribute(ctx, path.Root(key), types.StringValue(value)); diags.HasError() {
+			t.Fatal(diags)
+		}
+	}
+	if diags := oldState.SetAttribute(ctx, path.Root("generation"), types.Int64Value(1)); diags.HasError() {
+		t.Fatal(diags)
+	}
+	response := resource.DeleteResponse{State: oldState}
+	r.Delete(ctx, resource.DeleteRequest{State: oldState}, &response)
+	if response.Diagnostics.HasError() || !response.State.Raw.IsNull() || deleteCalls.Load() != 1 || wrongMutations.Load() != 0 {
+		t.Fatalf("replacement Delete did not clear only old UID: diagnostics=%v stateNull=%t deleteCalls=%d wrongMutations=%d",
+			response.Diagnostics, response.State.Raw.IsNull(), deleteCalls.Load(), wrongMutations.Load())
+	}
+	history, err := data.store.Read(ctx, target)
+	if err != nil || len(history) != 1 || history[0].Status != intentv2.StatusDeleteConfirmed || history[0].UID != "uid-old" {
+		t.Fatalf("old UID deletion not confirmed in intent store: history=%v error=%v", history, err)
+	}
+}
