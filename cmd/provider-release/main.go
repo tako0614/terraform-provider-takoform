@@ -1183,7 +1183,7 @@ func loadDescriptor(repo string) (descriptor, error) {
 	if value.SchemaVersion == 2 {
 		if !providerV5StableVersionPattern.MatchString(value.Version) ||
 			value.FormPublisherRepository != "github.com/tako0614/takoform-forms" ||
-			value.FormPublisherCommit != "cfd376b724803dd2e5d112669b84589c0de517e0" ||
+			value.FormPublisherCommit != "226518b42f6413e7c42dc291c2c9c147b6f96017" ||
 			value.FormIdentityModel != "exact-published-urls" || value.FormSetTag != "" {
 			return value, errors.New("Provider 5 descriptor has invalid stable version or exact URL publisher identity")
 		}

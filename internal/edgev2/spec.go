@@ -30,26 +30,40 @@ const (
 	SQLiteMigrationApplicationURL = "https://edge.forms.takoform.com/forms/SQLiteMigrationApplication/0.2.0/"
 	AtLeastOnceQueueURL           = "https://edge.forms.takoform.com/forms/AtLeastOnceQueue/0.2.0/"
 	QueueConsumerURL              = "https://edge.forms.takoform.com/forms/QueueConsumer/0.3.0/"
+	ActorNamespaceURL             = "https://edge.forms.takoform.com/forms/ActorNamespace/0.3.0/"
+	DurableWorkflowURL            = "https://edge.forms.takoform.com/forms/DurableWorkflow/0.3.0/"
+	StaticAssetBundleURL          = "https://edge.forms.takoform.com/forms/StaticAssetBundle/0.2.0/"
+	WorkerCustomDomainURL         = "https://edge.forms.takoform.com/forms/WorkerCustomDomain/0.3.0/"
+	ContainerURL                  = "https://edge.forms.takoform.com/forms/Container/0.2.0/"
 )
 
-var urls = []string{ModuleWorkerURL, WorkerBundleURL, WorkerVersionURL, WorkerDeploymentURL, WorkerEndpointURL, WorkerCronTriggerURL, EdgeKVNamespaceURL, ObjectBucketURL, SQLiteDatabaseURL, SQLiteMigrationSetURL, SQLiteMigrationApplicationURL, AtLeastOnceQueueURL, QueueConsumerURL}
+var forms = []struct{ kind, url string }{
+	{"ModuleWorker", ModuleWorkerURL}, {"WorkerBundle", WorkerBundleURL},
+	{"WorkerVersion", WorkerVersionURL}, {"WorkerDeployment", WorkerDeploymentURL},
+	{"WorkerEndpoint", WorkerEndpointURL}, {"WorkerCronTrigger", WorkerCronTriggerURL},
+	{"EdgeKVNamespace", EdgeKVNamespaceURL}, {"ObjectBucket", ObjectBucketURL},
+	{"SQLiteDatabase", SQLiteDatabaseURL}, {"SQLiteMigrationSet", SQLiteMigrationSetURL},
+	{"SQLiteMigrationApplication", SQLiteMigrationApplicationURL}, {"AtLeastOnceQueue", AtLeastOnceQueueURL},
+	{"QueueConsumer", QueueConsumerURL}, {"ActorNamespace", ActorNamespaceURL}, {"DurableWorkflow", DurableWorkflowURL},
+	{"StaticAssetBundle", StaticAssetBundleURL},
+	{"WorkerCustomDomain", WorkerCustomDomainURL},
+	{"Container", ContainerURL},
+}
 
 // URLs returns the exact published URL identities in stable order.
-func URLs() []string { return append([]string(nil), urls...) }
+func URLs() []string {
+	urls := make([]string, 0, len(forms))
+	for _, form := range forms {
+		urls = append(urls, form.url)
+	}
+	return urls
+}
 
 // URLForKind returns the exact published Form URL for an exact Form kind.
 func URLForKind(kind string) (string, bool) {
-	for _, entry := range []struct{ name, url string }{
-		{"ModuleWorker", ModuleWorkerURL}, {"WorkerBundle", WorkerBundleURL},
-		{"WorkerVersion", WorkerVersionURL}, {"WorkerDeployment", WorkerDeploymentURL},
-		{"WorkerEndpoint", WorkerEndpointURL}, {"WorkerCronTrigger", WorkerCronTriggerURL},
-		{"EdgeKVNamespace", EdgeKVNamespaceURL}, {"ObjectBucket", ObjectBucketURL},
-		{"SQLiteDatabase", SQLiteDatabaseURL}, {"SQLiteMigrationSet", SQLiteMigrationSetURL},
-		{"SQLiteMigrationApplication", SQLiteMigrationApplicationURL}, {"AtLeastOnceQueue", AtLeastOnceQueueURL},
-		{"QueueConsumer", QueueConsumerURL},
-	} {
-		if entry.name == kind {
-			return entry.url, true
+	for _, form := range forms {
+		if form.kind == kind {
+			return form.url, true
 		}
 	}
 	return "", false
@@ -57,9 +71,9 @@ func URLForKind(kind string) (string, bool) {
 
 // KindForURL returns the exact Form kind for a URL in this bounded roster.
 func KindForURL(formURL string) (string, bool) {
-	for _, kind := range []string{"ModuleWorker", "WorkerBundle", "WorkerVersion", "WorkerDeployment", "WorkerEndpoint", "WorkerCronTrigger", "EdgeKVNamespace", "ObjectBucket", "SQLiteDatabase", "SQLiteMigrationSet", "SQLiteMigrationApplication", "AtLeastOnceQueue", "QueueConsumer"} {
-		if url, ok := URLForKind(kind); ok && url == formURL {
-			return kind, true
+	for _, form := range forms {
+		if form.url == formURL {
+			return form.kind, true
 		}
 	}
 	return "", false
@@ -79,9 +93,21 @@ type EmptySpec struct{}
 type WorkerEndpointSpec struct {
 	Worker ResourceRef `json:"worker"`
 }
+type WorkerCustomDomainSpec struct {
+	Hostname string      `json:"hostname"`
+	Worker   ResourceRef `json:"worker"`
+}
 type WorkerCronTriggerSpec struct {
 	Worker ResourceRef `json:"worker"`
 	Cron   string      `json:"cron"`
+}
+type ActorNamespaceSpec struct {
+	Worker    ResourceRef `json:"worker"`
+	ClassName string      `json:"className"`
+}
+type DurableWorkflowSpec struct {
+	Worker    ResourceRef `json:"worker"`
+	ClassName string      `json:"className"`
 }
 type QueueSpec struct {
 	DeliveryDelaySeconds    *int `json:"deliveryDelaySeconds,omitempty"`
@@ -158,7 +184,7 @@ func Decode(formURL string, data []byte) (any, error) {
 	switch formURL {
 	case ModuleWorkerURL, EdgeKVNamespaceURL, ObjectBucketURL, SQLiteDatabaseURL:
 		out = &EmptySpec{}
-	case WorkerBundleURL, SQLiteMigrationSetURL:
+	case WorkerBundleURL, SQLiteMigrationSetURL, StaticAssetBundleURL:
 		out = &ArtifactSpec{}
 	case WorkerVersionURL:
 		out = &WorkerVersionSpec{}
@@ -166,8 +192,16 @@ func Decode(formURL string, data []byte) (any, error) {
 		out = &WorkerDeploymentSpec{}
 	case WorkerEndpointURL:
 		out = &WorkerEndpointSpec{}
+	case WorkerCustomDomainURL:
+		out = &WorkerCustomDomainSpec{}
+	case ContainerURL:
+		out = &ContainerSpec{}
 	case WorkerCronTriggerURL:
 		out = &WorkerCronTriggerSpec{}
+	case ActorNamespaceURL:
+		out = &ActorNamespaceSpec{}
+	case DurableWorkflowURL:
+		out = &DurableWorkflowSpec{}
 	case AtLeastOnceQueueURL:
 		out = &QueueSpec{}
 	case QueueConsumerURL:
@@ -207,7 +241,7 @@ func validate(formURL string, o map[string]any) error {
 	switch formURL {
 	case ModuleWorkerURL, EdgeKVNamespaceURL, ObjectBucketURL, SQLiteDatabaseURL:
 		err = closed()
-	case WorkerBundleURL, SQLiteMigrationSetURL:
+	case WorkerBundleURL, SQLiteMigrationSetURL, StaticAssetBundleURL:
 		if err = closed("artifact"); err == nil {
 			err = artifact(o["artifact"])
 		}
@@ -215,12 +249,34 @@ func validate(formURL string, o map[string]any) error {
 		if err = closed("worker"); err == nil {
 			err = ref(o["worker"])
 		}
+	case WorkerCustomDomainURL:
+		if err := closed("hostname", "worker"); err != nil {
+			return err
+		}
+		hostname, _ := o["hostname"].(string)
+		if _, ok := CanonicalCustomDomainHostname(hostname); !ok {
+			return errors.New("hostname must be an ASCII dotted DNS name")
+		}
+		return ref(o["worker"])
+	case ContainerURL:
+		return validateContainerSpec(o)
 	case WorkerCronTriggerURL:
 		if err = closed("worker", "cron"); err == nil {
 			err = ref(o["worker"])
 		}
 		if err == nil {
 			err = cron(o["cron"])
+		}
+	case ActorNamespaceURL, DurableWorkflowURL:
+		if err := closed("worker", "className"); err != nil {
+			return err
+		}
+		if err := ref(o["worker"]); err != nil {
+			return err
+		}
+		className, ok := o["className"].(string)
+		if !ok || !nameRE.MatchString(className) {
+			return errors.New("className must be a valid named export")
 		}
 	case AtLeastOnceQueueURL:
 		if err = closed("deliveryDelaySeconds", "messageRetentionSeconds"); err == nil {

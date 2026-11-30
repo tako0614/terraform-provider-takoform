@@ -138,7 +138,7 @@ const englishSidebar = {
       text: "Provider 5 · Host API v2",
       items: [
         { text: "Overview", link: "/docs/" },
-        { text: "Consumer reference (13 resources)", link: "/docs/provider-host-api-v2-source.html" },
+        { text: "Consumer reference (18 resources)", link: "/docs/provider-host-api-v2-source.html" },
         { text: "Versions & compatibility", link: "/docs/versions.html" },
         { text: "Reference", link: "/docs/reference.html" },
         { text: "Glossary", link: "/docs/glossary.html" },

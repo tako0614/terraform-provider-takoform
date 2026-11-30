@@ -8,7 +8,7 @@ package digest、Host API の版はそれぞれ独立した owner と履歴を�
 
 | Provider | この repository での状態 | Host API | 対応表 | 参照先 |
 | --- | --- | --- | --- | --- |
-| **5.0.0** | default の現行 source target / candidate。Registry 公開は未確認 | `forms.takoform.com/v2` | exact Edge Form URL 13 種 | [Provider 5（英語）](/docs/provider-host-api-v2-source.html) |
+| **5.0.0** | default の現行 source target / candidate。Registry 公開は未確認 | `forms.takoform.com/v2` | exact Edge Form URL 18 種 | [Provider 5（英語）](/docs/provider-host-api-v2-source.html) |
 | **4.1.0** | Registry 公開済みの非推奨 legacy | `forms.takoform.com/v1` | Edge Form 17 種 | [旧版の入門ガイド](/ja/docs/getting-started.html) |
 
 4.1.0 の署名済み tag、GitHub Release、Registry readback は
@@ -35,7 +35,7 @@ Core v1.0.1 への参照はこの v1 reference の過去の互換性 checkpoint 
 Host API lane を説明するものではありません。
 
 Provider 5 は `form_url` に exact publisher Form URL を記録し、独自の schema と
-private intent-store 契約を使います。13 種の対応表と exact definition version は
+private intent-store 契約を使います。18 種の対応表と exact definition version は
 Provider 5 reference にあります。
 
 ## 公開済み版の互換性履歴

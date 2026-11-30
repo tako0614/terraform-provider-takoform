@@ -13,7 +13,7 @@ test("v5 release selects one stable exact-URL candidate without changing v4 hist
   expect(current.descriptor.version).toBe("5.0.0");
   expect(current.candidateDescriptorPath).toBe("release/candidates/provider-v5.0.0.json");
   expect(current.candidateFormIdentitiesPath).toBe("release/candidates/provider-v5.0.0-form-identities.json");
-  expect(validateProvider5Candidate(root).forms).toHaveLength(13);
+  expect(validateProvider5Candidate(root).forms).toHaveLength(18);
   expect(readProviderDescriptor(root).versioning.portableApiVersion).toBe("forms.takoform.com/v2");
   expect(providerReleaseBody(current.descriptor)).toContain("Provider v4.1.0 state");
   const published = JSON.parse(readFileSync(resolve(root, "release/provider-release-identities.json"), "utf8"));
@@ -43,7 +43,8 @@ test("v5 candidate refuses a changed URL even if the registered source is change
     }
     const identityPath = join(fixture, "release/candidates/provider-v5.0.0-form-identities.json");
     const candidate = JSON.parse(readFileSync(identityPath, "utf8"));
-    candidate.forms[0].formURL = candidate.forms[0].formURL.replace("0.2.0", "0.2.1");
+    const queue = candidate.forms.find((form) => form.resourceType === "takoform_at_least_once_queue");
+    queue.formURL = queue.formURL.replace("0.2.0", "0.2.1");
     writeFileSync(identityPath, `${JSON.stringify(candidate, null, 2)}\n`);
     expect(() => validateProvider5Candidate(fixture)).toThrow(/stale or mismatches/u);
 

@@ -7,8 +7,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -71,7 +73,16 @@ func v2EmptySetDefault(attribute schema.Attribute) defaults.Set {
 
 var v2Forms = []v2FormDef{
 	{"takoform_module_worker", edgev2.ModuleWorkerURL, nil},
+	{"takoform_container", edgev2.ContainerURL, map[string]schema.Attribute{
+		"image": v2String(true), "http_port": v2Int(true), "health_path": v2String(true), "workload_revision": v2String(true),
+		"environment": schema.MapAttribute{Optional: true, Computed: true, ElementType: types.StringType,
+			Default: mapdefault.StaticValue(types.MapValueMust(types.StringType, map[string]attr.Value{})),
+		},
+		"required_sensitive_vars": v2SetString(false, true),
+		"outbound_internet":       schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false)},
+	}},
 	{"takoform_worker_bundle", edgev2.WorkerBundleURL, map[string]schema.Attribute{"artifact": v2Artifact()}},
+	{"takoform_static_asset_bundle", edgev2.StaticAssetBundleURL, map[string]schema.Attribute{"artifact": v2Artifact()}},
 	{"takoform_worker_version", edgev2.WorkerVersionURL, map[string]schema.Attribute{
 		"worker": v2Ref(), "bundle": v2OptionalRef(),
 		"handlers":                v2SetString(true, false),
@@ -89,7 +100,15 @@ var v2Forms = []v2FormDef{
 		}}},
 	}},
 	{"takoform_worker_endpoint", edgev2.WorkerEndpointURL, map[string]schema.Attribute{"worker": v2Ref()}},
+	{"takoform_worker_custom_domain", edgev2.WorkerCustomDomainURL, map[string]schema.Attribute{
+		"hostname": v2CustomDomainHostname(),
+		"worker": schema.SingleNestedAttribute{Required: true, Attributes: map[string]schema.Attribute{
+			"resource_uid": schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+		}},
+	}},
 	{"takoform_worker_cron_trigger", edgev2.WorkerCronTriggerURL, map[string]schema.Attribute{"worker": v2Ref(), "cron": v2String(true)}},
+	{"takoform_actor_namespace", edgev2.ActorNamespaceURL, map[string]schema.Attribute{"worker": v2Ref(), "class_name": v2String(true)}},
+	{"takoform_durable_workflow", edgev2.DurableWorkflowURL, map[string]schema.Attribute{"worker": v2Ref(), "class_name": v2String(true)}},
 	{"takoform_edge_kv_namespace", edgev2.EdgeKVNamespaceURL, nil},
 	{"takoform_edge_object_bucket", edgev2.ObjectBucketURL, nil},
 	{"takoform_sqlite_database", edgev2.SQLiteDatabaseURL, nil},
@@ -112,9 +131,14 @@ func newV2Resources() []func() resource.Resource {
 }
 
 func (r *v2Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	spaceModifiers := []planmodifier.String{stringplanmodifier.RequiresReplace(), stringplanmodifier.UseStateForUnknown()}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		// Resolve the prior default before comparing Space on an edit.
+		spaceModifiers = []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplace()}
+	}
 	attrs := map[string]schema.Attribute{
 		"name":              schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
-		"space":             schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace(), stringplanmodifier.UseStateForUnknown()}},
+		"space":             schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: spaceModifiers},
 		"uid":               schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		"form_url":          schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 		"host_api_root":     schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
@@ -125,6 +149,13 @@ func (r *v2Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 		"phase":             schema.StringAttribute{Computed: true},
 		"offering_id":       schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
 		"offering_revision": schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
+	}
+	if r.def.form == edgev2.WorkerEndpointURL {
+		attrs["url"] = schema.StringAttribute{Computed: true, Description: "Canonical HTTPS address assigned by the Host to this WorkerEndpoint UID."}
+	}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		attrs["hostname"] = schema.StringAttribute{Computed: true, Description: "Canonical custom hostname confirmed by the Host for this exact Attachment UID."}
+		attrs["url"] = schema.StringAttribute{Computed: true, Description: "Canonical HTTPS address confirmed by the Host for this exact Attachment UID."}
 	}
 	if r.def.spec != nil {
 		attrs["spec"] = schema.SingleNestedAttribute{Required: true, Attributes: r.def.spec, Description: "Typed public desired input of this exact Form; private values are not allowed."}

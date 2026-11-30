@@ -5,16 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 
+	"github.com/tako0614/terraform-provider-takoform/internal/edgev2"
 	"github.com/tako0614/terraform-provider-takoform/internal/hostv2"
 	"github.com/tako0614/terraform-provider-takoform/internal/intentv2"
 	"github.com/tako0614/terraform-provider-takoform/internal/jsonv2"
-	"github.com/tako0614/terraform-provider-takoform/internal/privateinputsv2"
 )
 
 // Only a validated Host Problem Details code identifies an authority refusal.
@@ -101,6 +102,14 @@ func (r *v2Resource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 			resp.Diagnostics.AddError("v2 import evidence refused", v2ResourceReadDetail(err, "An authorized exact-UID 200 Resource with this Form and Space is required; no Create or adoption-by-name occurred"))
 			return
 		}
+		importedState := req.State
+		validateBeforeBind := r.def.form == edgev2.WorkerCustomDomainURL || r.def.form == edgev2.ContainerURL
+		if validateBeforeBind {
+			r.writeResource(ctx, &importedState, record, "", "", &resp.Diagnostics)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+		}
 		target := r.target(record.Space, record.Name)
 		_, err = r.data.store.BindImportedResource(ctx, intentv2.ImportRequest{Target: target, UID: identity.uid, Form: r.def.form, Evidence: intentv2.ImportEvidence{
 			HostAPI: r.data.hostAPIRoot, Path: "/resources/" + identity.uid, StatusCode: http.StatusOK,
@@ -110,8 +119,10 @@ func (r *v2Resource) Read(ctx context.Context, req resource.ReadRequest, resp *r
 			resp.Diagnostics.AddError("v2 import custody refused", "The durable store rejected this exact UID/Form/Space/name binding; state was not adopted")
 			return
 		}
-		resp.State = req.State
-		r.writeResource(ctx, &resp.State, record, "", "", &resp.Diagnostics)
+		resp.State = importedState
+		if !validateBeforeBind {
+			r.writeResource(ctx, &resp.State, record, "", "", &resp.Diagnostics)
+		}
 		return
 	}
 	target := r.target(identity.space, identity.name)
@@ -222,6 +233,10 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 		diags.AddError("v2 state refused before Host access", err.Error())
 		return
 	}
+	address := r.readWorkerAddress(ctx, old, diags)
+	if diags.HasError() {
+		return
+	}
 	target := r.target(identity.space, identity.name)
 	history, err := r.data.store.Read(ctx, target)
 	if err != nil {
@@ -235,6 +250,10 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 	}
 	if len(history) > 0 {
 		latest := history[len(history)-1]
+		if r.def.form == edgev2.ContainerURL && action == intentv2.ActionUpdate && v2ContainerContinuationMatches(identity, history) {
+			r.resumeContainerOperation(ctx, identity, latest, plan, state, diags)
+			return
+		}
 		if latest.Form != r.def.form || latest.Status == intentv2.StatusDeleteConfirmed ||
 			(latest.OperationUID != "" && latest.OperationUID != identity.uid) {
 			diags.AddError("v2 state/journal identity mismatch", "The same Space/name is bound to a different Form, UID, or confirmed deletion; no mutation was sent")
@@ -286,19 +305,33 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 		diags.AddError("v2 generation or identity fence mismatch", v2ResourceReadDetail(err, "Read and reconcile the exact UID/Form/Space/name/generation; no mutation was sent"))
 		return
 	}
+	if r.def.form == edgev2.WorkerCustomDomainURL {
+		confirmed := old
+		r.writeResource(ctx, &confirmed, record, "", "", diags)
+		if diags.HasError() {
+			return
+		}
+	}
 	var publicJSON []byte
 	method := "DELETE"
 	if action == intentv2.ActionUpdate {
 		method = "PUT"
+		if r.def.form == edgev2.WorkerCustomDomainURL && !reflect.DeepEqual(spec, record.Spec) {
+			diags.AddError("Immutable WorkerCustomDomain spec changed", "Changing the canonical hostname or Worker UID requires Resource replacement; no mutation was sent")
+			return
+		}
 		// Supplying private inputs on a new Update is explicit and must come
 		// from this apply's exact process-local source. Omission preserves Host
 		// values; no secret is pulled from previous state or a public spec.
-		if r.def.form == "https://edge.forms.takoform.com/forms/WorkerVersion/0.5.0/" {
+		switch r.def.form {
+		case edgev2.WorkerVersionURL:
 			private, names, err = r.privateInputsForUpdate(identity.space, identity.name, spec)
-			if err != nil {
-				diags.AddError("Private inputs unavailable", err.Error())
-				return
-			}
+		case edgev2.ContainerURL:
+			private, names, err = r.containerPrivateInputsForUpdate(ctx, record, spec, discovery)
+		}
+		if err != nil {
+			diags.AddError("Private inputs unavailable", err.Error())
+			return
 		}
 		publicJSON, err = jsonv2.Marshal(hostv2.UpdateRequest{Spec: spec})
 		if err != nil {
@@ -338,7 +371,7 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 	if action == intentv2.ActionUpdate {
 		*state = tfsdk.State{Schema: plan.Schema, Raw: plan.Raw}
 	}
-	r.writePending(ctx, state, identity.space, identity.name, op, intent.ID, diags)
+	r.writePending(ctx, state, identity.space, identity.name, op, intent.ID, address, diags)
 	if diags.HasError() {
 		return
 	}
@@ -346,28 +379,17 @@ func (r *v2Resource) mutateExisting(ctx context.Context, action intentv2.Action,
 }
 
 func (r *v2Resource) privateInputsForUpdate(space, name string, spec map[string]any) (*map[string]string, []string, error) {
-	// Updates with no selected process-local map omit privateInputs so the
+	// Updates with no selected apply-time map omit privateInputs so the
 	// Host retains prior values. A selected map must exactly match the
 	// declaration; values are never recovered from state or journal.
 	// Discovery and support were already checked for a fresh Create, but
 	// their mutable advertisements are not replay authority for an Update.
 	// A fresh explicit Update is checked by the Host itself.
-	var names []string
-	if rawNames, declared := spec["requiredSensitiveVars"]; declared {
-		items, ok := rawNames.([]any)
-		if !ok {
-			return nil, nil, errors.New("invalid private-input declaration")
-		}
-		names = make([]string, 0, len(items))
-		for _, item := range items {
-			value, ok := item.(string)
-			if !ok {
-				return nil, nil, errors.New("invalid private-input name")
-			}
-			names = append(names, value)
-		}
+	names, err := v2PrivateInputNames(spec)
+	if err != nil {
+		return nil, nil, err
 	}
-	values, present, err := privateinputsv2.LoadOptional(space, name, names)
+	values, present, err := r.selectedPrivateInputs(space, name, names)
 	if err != nil {
 		return nil, nil, errors.New("invalid selected apply-time private-input map")
 	}

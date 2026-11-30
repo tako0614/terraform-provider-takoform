@@ -37,10 +37,11 @@ func TestV2ProviderRegistersOnlyExactPublishedEdgeForms(t *testing.T) {
 	}
 	sort.Strings(got)
 	want := []string{
-		"takoform_at_least_once_queue", "takoform_edge_kv_namespace", "takoform_edge_object_bucket",
+		"takoform_actor_namespace", "takoform_at_least_once_queue", "takoform_container", "takoform_durable_workflow",
+		"takoform_edge_kv_namespace", "takoform_edge_object_bucket",
 		"takoform_module_worker", "takoform_queue_consumer", "takoform_sqlite_database",
-		"takoform_sqlite_migration_application", "takoform_sqlite_migration_set", "takoform_worker_bundle",
-		"takoform_worker_cron_trigger", "takoform_worker_deployment", "takoform_worker_endpoint", "takoform_worker_version",
+		"takoform_sqlite_migration_application", "takoform_sqlite_migration_set", "takoform_static_asset_bundle", "takoform_worker_bundle",
+		"takoform_worker_cron_trigger", "takoform_worker_custom_domain", "takoform_worker_deployment", "takoform_worker_endpoint", "takoform_worker_version",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("registered %d resources, want %d: %v", len(got), len(want), got)
@@ -143,13 +144,17 @@ func TestV2PlanUsesProviderSpaceOnlyWhenResourceConfigOmitsIt(t *testing.T) {
 	}
 }
 
-func TestV2TypedHCLSpecPreservesSemanticStateForAllThirteenExactForms(t *testing.T) {
+func TestV2TypedHCLSpecPreservesSemanticStateForEveryRegisteredForm(t *testing.T) {
 	cases := map[string]string{
+		"takoform_actor_namespace":              `{"worker":{"resourceUid":"w"},"className":"CounterActor"}`,
 		"takoform_module_worker":                `{}`,
 		"takoform_worker_bundle":                `{"artifact":{"url":"https://artifacts.example/bundle","sha256":"` + strings.Repeat("a", 64) + `"}}`,
-		"takoform_worker_version":               `{"worker":{"resourceUid":"w"},"bundle":{"resourceUid":"b"},"handlers":["fetch"],"vars":{"COUNT":0.1234567890123456789},"requiredSensitiveVars":["API_TOKEN"],"kvBindings":[{"name":"KV","resource":{"resourceUid":"kv"}}]}`,
+		"takoform_static_asset_bundle":          `{"artifact":{"url":"https://artifacts.example/site/manifest.json","sha256":"` + strings.Repeat("c", 64) + `"}}`,
+		"takoform_worker_version":               `{"worker":{"resourceUid":"w"},"bundle":{"resourceUid":"b"},"handlers":["fetch"],"vars":{"COUNT":0.1234567890123456789},"requiredSensitiveVars":["API_TOKEN"],"kvBindings":[{"name":"KV","resource":{"resourceUid":"kv"}}],"assets":{"bundle":{"resourceUid":"site-assets"},"runWorkerFirst":true,"notFoundHandling":"none"}}`,
 		"takoform_worker_deployment":            `{"worker":{"resourceUid":"w"},"versions":[{"workerVersion":{"resourceUid":"v"},"weight":10000}]}`,
 		"takoform_worker_endpoint":              `{"worker":{"resourceUid":"w"}}`,
+		"takoform_worker_custom_domain":         `{"hostname":"api.example.net","worker":{"resourceUid":"w"}}`,
+		"takoform_container":                    `{"image":"registry.example/app@sha256:` + strings.Repeat("d", 64) + `","httpPort":8080,"healthPath":"/health","workloadRevision":"revision-1","environment":{"APP_MODE":"local"},"requiredSensitiveVars":["API_TOKEN"],"outboundInternet":true}`,
 		"takoform_worker_cron_trigger":          `{"worker":{"resourceUid":"w"},"cron":"*/5 * * * *"}`,
 		"takoform_edge_kv_namespace":            `{}`,
 		"takoform_edge_object_bucket":           `{}`,
@@ -158,6 +163,7 @@ func TestV2TypedHCLSpecPreservesSemanticStateForAllThirteenExactForms(t *testing
 		"takoform_sqlite_migration_application": `{"database":{"resourceUid":"db"},"migrationSet":{"resourceUid":"set"}}`,
 		"takoform_at_least_once_queue":          `{"messageRetentionSeconds":60}`,
 		"takoform_queue_consumer":               `{"queue":{"resourceUid":"q"},"worker":{"resourceUid":"w"},"maxBatchSize":1,"maxBatchTimeoutSeconds":0,"maxConcurrency":1,"maxRetries":0,"retryDelaySeconds":0}`,
+		"takoform_durable_workflow":             `{"worker":{"resourceUid":"w"},"className":"ArchiveWorkflow"}`,
 	}
 	ctx := context.Background()
 	for _, def := range v2Forms {

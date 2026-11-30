@@ -30,7 +30,7 @@ const STABLE_PROVIDER4_VERSION =
   /^4\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/u;
 const STABLE_PROVIDER5_VERSION =
   /^5\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/u;
-const V5_PUBLISHER_COMMIT = "cfd376b724803dd2e5d112669b84589c0de517e0";
+const V5_PUBLISHER_COMMIT = "226518b42f6413e7c42dc291c2c9c147b6f96017";
 
 function fail(message) {
   throw new Error(`Provider 4 release descriptor: ${message}`);

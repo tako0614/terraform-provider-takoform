@@ -19,7 +19,7 @@ Terraform / OpenTofu の HCL を、選択した Host が公開する exact Form 
 
 | 用途 | Provider | Host API | 対応する resource |
 | --- | --- | --- | --- |
-| 現行の source target / candidate | **5.0.0** | `forms.takoform.com/v2` | exact Edge Form URL 13 種 |
+| 現行の source target / candidate | **5.0.0** | `forms.takoform.com/v2` | exact Edge Form URL 18 種 |
 | 非推奨の Registry 公開版 | **4.1.0** | `forms.takoform.com/v1` | Edge Form 17 種 |
 
 通常の source build で使う Provider は v2 で、v1 はサポートしません。Provider 5.0.0 は

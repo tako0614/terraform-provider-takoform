@@ -411,7 +411,7 @@ export function assertProviderReleaseCandidate(repositoryRoot) {
     identities.format !== "takoform.provider-form-identities@v1" ||
     (descriptor.schemaVersion === 2
       ? identities.currentURLCandidate?.portableApiVersion !== "forms.takoform.com/v2" ||
-        identities.currentURLCandidate?.forms?.length !== 13
+        identities.currentURLCandidate?.forms?.length !== 18
       : embedded?.portableApiVersion !== descriptor.versioning.portableApiVersion ||
         embedded?.families?.length !== 1 ||
         embedded?.families?.[0] !== "edge.forms.takoform.com" ||

@@ -53,7 +53,7 @@ describe("the committed ledger", () => {
     // Provider 4's unpublished candidate and the immutable published history
     // of Provider 3.0.0 and Provider 2.1.1 are separate facts.
     expect(assertProviderReleaseCandidate(repositoryRoot)).toEqual({
-      formCount: 13,
+      formCount: 18,
       candidateFormCount: 31,
       retainedProvider3FormCount: 31,
       retainedFormCount: 15,

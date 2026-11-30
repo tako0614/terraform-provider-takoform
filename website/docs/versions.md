@@ -8,7 +8,7 @@ package digests, and Host API versions have their own owners and histories.
 
 | Provider | Status in this repository | Host API | Mappings | Reference |
 | --- | --- | --- | --- | --- |
-| **5.0.0** | Current default source target / candidate; Registry publication unproven | `forms.takoform.com/v2` | 13 exact Edge Form URLs | [Provider 5](/docs/provider-host-api-v2-source.html) |
+| **5.0.0** | Current default source target / candidate; Registry publication unproven | `forms.takoform.com/v2` | 18 exact Edge Form URLs | [Provider 5](/docs/provider-host-api-v2-source.html) |
 | **4.1.0** | Registry-published deprecated legacy | `forms.takoform.com/v1` | 17 Edge Forms | [Legacy getting started](/docs/getting-started.html) |
 
 The [Provider release identity ledger](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/provider-release-identities.json)
@@ -37,7 +37,7 @@ this v1 reference; it does not describe the current default Provider or Host
 API lane.
 
 Provider 5 instead records one exact publisher Form URL in `form_url` and uses
-its own schema and private intent-store contract. Its thirteen mappings and
+its own schema and private intent-store contract. Its eighteen mappings and
 exact definition versions are listed in the Provider 5 reference.
 
 ## Published compatibility history

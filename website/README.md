@@ -61,6 +61,6 @@ listed in `scripts/frozen-public-identities.mjs`.
 
 Published v4.1.0 guidance and source-v5 evaluation have separate navigation.
 The seventeen generated resource pages remain the v4 / Host API v1 reference;
-the v5 consumer reference describes the default source-built plugin's thirteen
+the v5 consumer reference describes the default source-built plugin's eighteen
 exact Form URL mappings. Local projection changes do not publish either a
 Provider version or a documentation site.

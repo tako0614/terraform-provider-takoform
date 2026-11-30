@@ -66,8 +66,8 @@ func TestShippingProviderFactoryRemainsV2Only(t *testing.T) {
 			t.Fatalf("shipping v2 lost optional intent store backend %s", field)
 		}
 	}
-	if got := len(shipping.Resources(context.Background())); got != 13 {
-		t.Fatalf("shipping v2 registers %d resources, want 13", got)
+	if got := len(shipping.Resources(context.Background())); got != 18 {
+		t.Fatalf("shipping v2 registers %d resources, want 18", got)
 	}
 	for _, factory := range shipping.Resources(context.Background()) {
 		var metadata resource.MetadataResponse

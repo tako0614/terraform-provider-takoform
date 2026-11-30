@@ -3,7 +3,7 @@
 ## Current Provider boundary
 
 The default plugin entrypoint in `main.go` calls `internal/provider.New`,
-which constructs the Host API v2 Provider. Its thirteen resource mappings are
+which constructs the Host API v2 Provider. Its eighteen resource mappings are
 registered by `internal/provider/v2_schema.go`; exact Form URLs and codecs
 live in `internal/edgev2/`. The [Provider 5 consumer reference](provider-host-api-v2-source.md)
 describes this source contract, including private intent-store custody.
@@ -34,7 +34,7 @@ The counts, source paths, future-owner assignments, and consumer table below
 record the pre-extraction graph at that baseline. They are retained audit
 history, not a current source roster, public contract, or publication record.
 The 17-Form v4 publisher set later added `ObjectBucket` to the sixteen Edge
-Forms counted here; v5 independently selects thirteen exact Form URLs.
+Forms counted here; v5 independently selects eighteen exact Form URLs.
 
 ## Counted baseline
 

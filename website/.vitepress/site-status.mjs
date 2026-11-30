@@ -70,7 +70,7 @@ const PROVIDER_V2_API = "forms.takoform.com/v2";
 // Exact published URL roster from the v5 publisher object, independently
 // pinned by scripts/provider5-candidate.mjs before any release build.
 const PROVIDER_V5_URL_ROSTER_SHA256 =
-  "bccbbc829927857e108f4827814311bdbefef27b9780ad8fb2ca7d22c5cc39ca";
+  "8ba7d6fa0c4e6364a40cdb3d41619f65bde3b23a0b88fa0426c2b2c0e49fcff9";
 const SPECIFICATION_RELEASES = "release/specification-releases.json";
 
 export const SITE_STATUS_FIELDS = [
@@ -266,14 +266,14 @@ function publishedV5URLRoster(repositoryRoot, descriptor) {
       candidate.portableApiVersion !== PROVIDER_V2_API ||
       candidate.formPublisherRepository !== descriptor.formPublisherRepository ||
       candidate.formPublisherCommit !== descriptor.formPublisherCommit ||
-      !Array.isArray(forms) || forms.length !== 13 ||
-      new Set(forms.map((form) => form?.resourceType)).size !== 13 ||
-      new Set(forms.map((form) => form?.formURL)).size !== 13 ||
+      !Array.isArray(forms) || forms.length !== 18 ||
+      new Set(forms.map((form) => form?.resourceType)).size !== 18 ||
+      new Set(forms.map((form) => form?.formURL)).size !== 18 ||
       forms.some((form) => !/^takoform_[a-z0-9_]+$/u.test(form?.resourceType ?? "") ||
         !/^https:\/\/edge\.forms\.takoform\.com\/forms\/[A-Za-z][A-Za-z0-9]*\/[0-9]+\.[0-9]+\.[0-9]+\/$/u.test(form?.formURL ?? "")) ||
       createHash("sha256").update(JSON.stringify(forms.map((form) => form.formURL).sort())).digest("hex") !==
         PROVIDER_V5_URL_ROSTER_SHA256) {
-    throw new Error(`${pathToCandidate}: expected the exact 13-URL Provider ${descriptor.version} candidate contract`);
+    throw new Error(`${pathToCandidate}: expected the exact 18-URL Provider ${descriptor.version} candidate contract`);
   }
   return forms;
 }
