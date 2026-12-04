@@ -1,0 +1,258 @@
+package provider
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/tako0614/terraform-provider-takoform/internal/edgev1"
+	"github.com/tako0614/terraform-provider-takoform/internal/hostv1"
+)
+
+func (r *v1Resource) findAttemptedCreate(ctx context.Context, reference string) (*hostv1.Operation, error) {
+	operations, err := v1CollectPages(ctx, func(page hostv1.PageOptions) (hostv1.Page[hostv1.Operation], error) {
+		return r.data.client.ListOperations(ctx, hostv1.OperationFilters{ClientReference: &reference}, page)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var found *hostv1.Operation
+	for _, op := range operations {
+		if op.Action != "create" || op.Generation != 1 {
+			continue
+		}
+		if op.ClientReference == nil || *op.ClientReference != reference {
+			return nil, errors.New("the Host returned a create Operation without the attempted client_reference")
+		}
+		if found != nil {
+			return nil, errors.New("the client_reference matches multiple create Operations; inspect those Operations or import the intended UID")
+		}
+		found = &op
+	}
+	return found, nil
+}
+
+func (r *v1Resource) verifyCreateRecord(record hostv1.Resource, name, reference string) error {
+	if record.Form != r.def.form || record.Name != name || record.ClientReference == nil || *record.ClientReference != reference {
+		return fmt.Errorf("UID %q does not match the planned exact Form, name, and client_reference", record.UID)
+	}
+	return nil
+}
+
+func (r *v1Resource) verifyRecoveredSpec(record hostv1.Resource, spec map[string]any, settlement *hostv1.CreateResourceSettlement) error {
+	normalized, err := edgev1.NormalizeSpec(r.def.form, record.Spec)
+	if err != nil || !reflect.DeepEqual(normalized, spec) {
+		return fmt.Errorf("UID %q has different public desired inputs; import the UID to reconcile them", record.UID)
+	}
+	if v1BindingFromSettlement(settlement) != v1BindingFromResource(record) {
+		return fmt.Errorf("UID %q has a different settlement binding; import the UID to reconcile it", record.UID)
+	}
+	return nil
+}
+
+func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operation) (hostv1.Operation, error) {
+	const maxWait = 10 * time.Minute
+	timeout := 2 * time.Minute
+	if seconds := r.data.discovery.Limits.OperationTimeoutSeconds; seconds > 0 {
+		timeout = time.Duration(min(seconds, int64(maxWait/time.Second))) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	op := initial
+	backoff := 100 * time.Millisecond
+	retryAfter := initial.RetryAfter
+	for op.Status == "pending" {
+		delay := retryAfter
+		if delay <= 0 {
+			delay = backoff
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return op, fmt.Errorf("Operation %q is still pending: %w", op.ID, ctx.Err())
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, 3*time.Second)
+		next, err := r.data.client.GetOperation(ctx, op.ID)
+		if hostv1.IsTemporarilyUnavailable(err) || hostv1.IsRateLimited(err) {
+			var problem *hostv1.ProblemError
+			errors.As(err, &problem)
+			retryAfter = problem.RetryAfter
+			continue
+		}
+		if err != nil {
+			return op, fmt.Errorf("reading Operation %q: %w", op.ID, err)
+		}
+		if next.ResourceUID != initial.ResourceUID || next.Generation != initial.Generation || next.Action != initial.Action ||
+			initial.ClientReference != nil && next.ClientReference != nil && *next.ClientReference != *initial.ClientReference {
+			return op, fmt.Errorf("Operation %q changed its mutation identity", op.ID)
+		}
+		op, retryAfter = next, next.RetryAfter
+	}
+	return op, nil
+}
+
+func (r *v1Resource) finishCreate(ctx context.Context, planned tfsdk.State, intent hostv1.CreateResourceRequest, initial hostv1.Operation, recovered bool, state *tfsdk.State, diags *diag.Diagnostics) {
+	reference := *intent.ClientReference
+	if initial.Generation != 1 || initial.ClientReference != nil && *initial.ClientReference != reference {
+		diags.AddError("Unexpected Takoform create Operation", fmt.Sprintf("Operation %q is unrelated to the planned create identity.", initial.ID))
+		return
+	}
+	op, waitErr := r.waitForOperation(ctx, initial)
+	if recovered {
+		if waitErr != nil {
+			v1HostError(diags, "Cannot confirm recovered Takoform create", waitErr)
+			return
+		}
+		if op.ClientReference == nil || *op.ClientReference != reference {
+			diags.AddError("Unexpected Takoform create Operation", fmt.Sprintf("Recovered Operation %q does not confirm the attempted client_reference.", op.ID))
+			return
+		}
+	}
+	record, err := r.data.client.GetResource(ctx, op.ResourceUID, false)
+	if op.Status == "failed" && hostv1.IsNotFound(err) {
+		r.recordOperationFailure(ctx, nil, op, diags)
+		return
+	}
+	if err == nil {
+		if err = r.verifyCreateRecord(record, intent.Name, reference); err != nil {
+			v1HostError(diags, "Unexpected Takoform create result", err)
+			if op.Status == "failed" {
+				r.recordOperationFailure(ctx, nil, op, diags)
+			}
+			return
+		}
+		if recovered {
+			if err := r.verifyRecoveredSpec(record, intent.Spec, intent.Settlement); err != nil {
+				v1HostError(diags, "Cannot verify recovered Takoform Resource", err)
+				return
+			}
+		}
+	}
+	if waitErr != nil {
+		v1HostError(diags, "Cannot confirm Takoform create", waitErr)
+	}
+	if err != nil {
+		v1HostError(diags, "Cannot read created Takoform Resource", err)
+	} else {
+		r.setAppliedNonce(ctx, &planned, intent.PrivateInputs != nil && op.Status == "succeeded", "", diags)
+		if r.writeCheckedResource(ctx, &planned, record, diags) {
+			*state = planned
+		}
+	}
+
+	// A matching Resource or a direct create acknowledgement proves the
+	// identity. A recovered Operation alone doesn't prove the Form and name.
+	verified := err == nil || !recovered && (op.Status != "failed" || op.Effect != "none")
+	keepIdentity := state.Raw.IsNull() && verified
+	if keepIdentity {
+		fallback := hostv1.Resource{
+			UID: op.ResourceUID, Form: r.def.form, Name: intent.Name, ClientReference: &reference,
+			Generation: op.Generation, Phase: "pending", Spec: intent.Spec,
+			Observed: map[string]any{}, Output: map[string]any{}, LastOperation: op.ID,
+		}
+		if op.Status == "failed" {
+			fallback.Phase = "error"
+		}
+		if err == nil {
+			fallback.Generation = record.Generation
+			fallback.Billing = record.Billing
+		}
+		if err != nil && intent.Settlement != nil {
+			fallback.Billing = &hostv1.ResourceBilling{Offering: intent.Settlement.Offering, AllowanceID: intent.Settlement.AllowanceID}
+		}
+		safe := planned
+		r.setAppliedNonce(ctx, &safe, intent.PrivateInputs != nil && op.Status == "succeeded", "", diags)
+		if r.writeCheckedResource(ctx, &safe, fallback, diags) {
+			*state = safe
+		}
+	}
+	if op.Status == "failed" {
+		if state.Raw.IsNull() {
+			r.recordOperationFailure(ctx, nil, op, diags)
+		} else {
+			r.recordOperationFailure(ctx, state, op, diags)
+		}
+	}
+}
+
+func (r *v1Resource) updateSpec(ctx context.Context, uid string, generation int64, spec map[string]any, inputs *map[string]string, force bool) (hostv1.Resource, *hostv1.Operation, error) {
+	request := hostv1.UpdateResourceRequest{
+		ExpectedGeneration: generation, IdempotencyKey: "tf-v1-update-" + rand.Text(),
+		Spec: spec, PrivateInputs: inputs,
+	}
+	if force {
+		request.Force = &force
+	}
+	op, changed, err := r.data.client.UpdateResource(ctx, uid, request)
+	if err != nil {
+		return hostv1.Resource{}, nil, err
+	}
+	if !changed {
+		record, err := r.data.client.GetResource(ctx, uid, false)
+		if err == nil && record.Generation != generation {
+			err = fmt.Errorf("Resource generation changed from %d to %d during a no-op update", generation, record.Generation)
+		}
+		if err == nil && inputs != nil {
+			err = errors.New("the Host returned a no-op without confirming the private input update")
+		}
+		return record, nil, err
+	}
+	terminal, waitErr := r.waitForOperation(ctx, *op)
+	record, err := r.data.client.GetResource(ctx, uid, false)
+	if waitErr != nil {
+		return record, &terminal, waitErr
+	}
+	if err == nil && terminal.Status == "succeeded" && record.Generation != terminal.Generation {
+		err = fmt.Errorf("Resource generation %d differs from completed Operation generation %d", record.Generation, terminal.Generation)
+	}
+	return record, &terminal, err
+}
+
+func (r *v1Resource) setAppliedNonce(ctx context.Context, state *tfsdk.State, applied bool, prior string, diags *diag.Diagnostics) {
+	if !edgev1.SupportsPrivateInputs(r.def.form) {
+		return
+	}
+	nonce := types.StringNull()
+	if applied {
+		nonce = types.StringValue(r.data.runtimeInputNonce)
+	} else if prior != "" {
+		nonce = types.StringValue(prior)
+	}
+	diags.Append(state.SetAttribute(ctx, path.Root("private_input_nonce"), nonce)...)
+}
+
+func (r *v1Resource) recordOperationFailure(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
+	message := r.redactPrivateInputValues(op.Error.Message)
+	diags.AddError("Takoform Operation failed", fmt.Sprintf("Operation %q failed (code %s, effect %s): %s", op.ID, op.Error.Code, op.Effect, message))
+	if state != nil {
+		diags.Append(state.SetAttribute(ctx, path.Root("last_error_code"), types.StringValue(op.Error.Code))...)
+		diags.Append(state.SetAttribute(ctx, path.Root("last_error_message"), types.StringValue(message))...)
+	}
+}
+
+func (r *v1Resource) redactPrivateInputValues(message string) string {
+	values := make([]string, 0, len(r.data.runtimeInputs))
+	for _, value := range r.data.runtimeInputs {
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
+	for _, value := range values {
+		message = strings.ReplaceAll(message, value, "[redacted]")
+	}
+	return message
+}
