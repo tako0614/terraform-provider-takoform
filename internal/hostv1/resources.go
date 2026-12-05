@@ -43,6 +43,18 @@ type createResourceOutcomeUncertainError struct{ cause error }
 func (e *createResourceOutcomeUncertainError) Error() string { return e.cause.Error() }
 func (e *createResourceOutcomeUncertainError) Unwrap() error { return e.cause }
 
+type transportError struct{ cause error }
+
+func (e *transportError) Error() string { return e.cause.Error() }
+func (e *transportError) Unwrap() error { return e.cause }
+
+// IsTransportError reports network or HTTP transport failures (as opposed to
+// protocol responses, size limits, or malformed payloads).
+func IsTransportError(err error) bool {
+	var te *transportError
+	return errors.As(err, &te)
+}
+
 var errAmbiguousCreateTransport = errors.New("takoform v1: ambiguous create transport failure")
 
 type ambiguousCreateTransportError struct{ cause error }
@@ -52,7 +64,10 @@ func (e *ambiguousCreateTransportError) Unwrap() []error {
 	return []error{e.cause, errAmbiguousCreateTransport}
 }
 
-func wrapTransportError(req request, err error) error {
+func wrapTransportError(req request, err error, network bool) error {
+	if network {
+		err = &transportError{cause: err}
+	}
 	if req.trackAmbiguousTransport {
 		return &ambiguousCreateTransportError{cause: err}
 	}

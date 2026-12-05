@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -31,15 +32,43 @@ func (r *v1Resource) findAttemptedCreate(ctx context.Context, reference string) 
 		if op.Action != "create" || op.Generation != 1 {
 			continue
 		}
-		if op.ClientReference == nil || *op.ClientReference != reference {
-			return nil, errors.New("the Host returned a create Operation without the attempted client_reference")
+		if op.ClientReference != nil && *op.ClientReference != reference {
+			return nil, errors.New("the Host returned a create Operation with a different client_reference")
 		}
 		if found != nil {
 			return nil, errors.New("the client_reference matches multiple create Operations; inspect those Operations or import the intended UID")
 		}
-		found = &op
+		match := op
+		found = &match
 	}
 	return found, nil
+}
+
+func (r *v1Resource) replayUncertainCreate(ctx context.Context, intent hostv1.CreateResourceRequest, cause error) (hostv1.Operation, error) {
+	const (
+		defaultReplayDelay = 25 * time.Millisecond
+		maxReplayDelay     = 10 * time.Second
+	)
+	delay := defaultReplayDelay
+	var problem *hostv1.ProblemError
+	if errors.As(cause, &problem) && problem.HasRetryAfter {
+		if problem.RetryAfter > maxReplayDelay {
+			return hostv1.Operation{}, cause
+		}
+		delay = problem.RetryAfter
+	}
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return hostv1.Operation{}, ctx.Err()
+		case <-timer.C:
+		}
+	} else if err := ctx.Err(); err != nil {
+		return hostv1.Operation{}, err
+	}
+	return r.data.client.CreateResource(ctx, intent)
 }
 
 func (r *v1Resource) verifyCreateRecord(record hostv1.Resource, name, reference string) error {
@@ -60,8 +89,31 @@ func (r *v1Resource) verifyRecoveredSpec(record hostv1.Resource, spec map[string
 	return nil
 }
 
+func isTransientOperationPollError(ctx context.Context, err error) (retryAfter time.Duration, rateOrUnavailable bool, transient bool) {
+	if err == nil || ctx.Err() != nil {
+		return 0, false, false
+	}
+	var problem *hostv1.ProblemError
+	if errors.As(err, &problem) {
+		if hostv1.IsTemporarilyUnavailable(err) || hostv1.IsRateLimited(err) {
+			return problem.RetryAfter, true, true
+		}
+		if problem.StatusCode == http.StatusBadGateway || problem.StatusCode == http.StatusGatewayTimeout {
+			return problem.RetryAfter, false, true
+		}
+		return 0, false, false
+	}
+	if hostv1.IsTransportError(err) {
+		return 0, false, true
+	}
+	return 0, false, false
+}
+
 func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operation) (hostv1.Operation, error) {
-	const maxWait = 10 * time.Minute
+	const (
+		maxWait                = 10 * time.Minute
+		maxTransientPollErrors = 5
+	)
 	timeout := 2 * time.Minute
 	if seconds := r.data.discovery.Limits.OperationTimeoutSeconds; seconds > 0 {
 		timeout = time.Duration(min(seconds, int64(maxWait/time.Second))) * time.Second
@@ -72,6 +124,7 @@ func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operat
 	op := initial
 	backoff := 100 * time.Millisecond
 	retryAfter := initial.RetryAfter
+	transientErrors := 0
 	for op.Status == "pending" {
 		delay := retryAfter
 		if delay <= 0 {
@@ -86,15 +139,21 @@ func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operat
 		}
 		backoff = min(backoff*2, 3*time.Second)
 		next, err := r.data.client.GetOperation(ctx, op.ID)
-		if hostv1.IsTemporarilyUnavailable(err) || hostv1.IsRateLimited(err) {
-			var problem *hostv1.ProblemError
-			errors.As(err, &problem)
-			retryAfter = problem.RetryAfter
-			continue
-		}
 		if err != nil {
+			if delayHint, rateOrUnavailable, transient := isTransientOperationPollError(ctx, err); transient {
+				if rateOrUnavailable {
+					retryAfter = delayHint
+					continue
+				}
+				transientErrors++
+				if transientErrors <= maxTransientPollErrors {
+					retryAfter = delayHint
+					continue
+				}
+			}
 			return op, fmt.Errorf("reading Operation %q: %w", op.ID, err)
 		}
+		transientErrors = 0
 		if next.ResourceUID != initial.ResourceUID || next.Generation != initial.Generation || next.Action != initial.Action ||
 			initial.ClientReference != nil && next.ClientReference != nil && *next.ClientReference != *initial.ClientReference {
 			return op, fmt.Errorf("Operation %q changed its mutation identity", op.ID)
@@ -111,15 +170,9 @@ func (r *v1Resource) finishCreate(ctx context.Context, planned tfsdk.State, inte
 		return
 	}
 	op, waitErr := r.waitForOperation(ctx, initial)
-	if recovered {
-		if waitErr != nil {
-			v1HostError(diags, "Cannot confirm recovered Takoform create", waitErr)
-			return
-		}
-		if op.ClientReference == nil || *op.ClientReference != reference {
-			diags.AddError("Unexpected Takoform create Operation", fmt.Sprintf("Recovered Operation %q does not confirm the attempted client_reference.", op.ID))
-			return
-		}
+	if op.ClientReference != nil && *op.ClientReference != reference {
+		diags.AddError("Unexpected Takoform create Operation", fmt.Sprintf("Operation %q does not match the attempted client_reference.", op.ID))
+		return
 	}
 	record, err := r.data.client.GetResource(ctx, op.ResourceUID, false)
 	if op.Status == "failed" && hostv1.IsNotFound(err) {
@@ -142,7 +195,11 @@ func (r *v1Resource) finishCreate(ctx context.Context, planned tfsdk.State, inte
 		}
 	}
 	if waitErr != nil {
-		v1HostError(diags, "Cannot confirm Takoform create", waitErr)
+		summary := "Cannot confirm Takoform create"
+		if recovered {
+			summary = "Cannot confirm recovered Takoform create"
+		}
+		v1HostError(diags, summary, waitErr)
 	}
 	if err != nil {
 		v1HostError(diags, "Cannot read created Takoform Resource", err)
@@ -155,7 +212,7 @@ func (r *v1Resource) finishCreate(ctx context.Context, planned tfsdk.State, inte
 
 	// A matching Resource or a direct create acknowledgement proves the
 	// identity. A recovered Operation alone doesn't prove the Form and name.
-	verified := err == nil || !recovered && (op.Status != "failed" || op.Effect != "none")
+	verified := err == nil || !recovered
 	keepIdentity := state.Raw.IsNull() && verified
 	if keepIdentity {
 		fallback := hostv1.Resource{
@@ -232,6 +289,12 @@ func (r *v1Resource) setAppliedNonce(ctx context.Context, state *tfsdk.State, ap
 		nonce = types.StringValue(prior)
 	}
 	diags.Append(state.SetAttribute(ctx, path.Root("private_input_nonce"), nonce)...)
+}
+
+func (r *v1Resource) recordFailedOperationMetadata(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
+	diags.Append(state.SetAttribute(ctx, path.Root("generation"), types.Int64Value(op.Generation))...)
+	diags.Append(state.SetAttribute(ctx, path.Root("phase"), types.StringValue("error"))...)
+	diags.Append(state.SetAttribute(ctx, path.Root("last_operation"), types.StringValue(op.ID))...)
 }
 
 func (r *v1Resource) recordOperationFailure(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {

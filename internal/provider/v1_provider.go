@@ -55,6 +55,12 @@ type v1OfferingFlight struct {
 	err      error
 }
 
+type v1FormSupportFlight struct {
+	done    chan struct{}
+	support hostv1.FormSupport
+	err     error
+}
+
 type v1ProviderData struct {
 	client                *hostv1.Client
 	discovery             hostv1.Discovery
@@ -65,6 +71,78 @@ type v1ProviderData struct {
 	offeringMu      sync.RWMutex
 	offeringCache   map[v1OfferingRevisionKey]*hostv1.Offering
 	offeringFlights map[v1OfferingRevisionKey]*v1OfferingFlight
+
+	formSupportMu      sync.RWMutex
+	formSupportCache   map[string]*hostv1.FormSupport
+	formSupportFlights map[string]*v1FormSupportFlight
+}
+
+func (d *v1ProviderData) getFormSupport(ctx context.Context, formURL string) (hostv1.FormSupport, error) {
+	for {
+		d.formSupportMu.RLock()
+		cached := d.formSupportCache[formURL]
+		d.formSupportMu.RUnlock()
+		if cached != nil {
+			return *cached, nil
+		}
+
+		d.formSupportMu.Lock()
+		if cached = d.formSupportCache[formURL]; cached != nil {
+			d.formSupportMu.Unlock()
+			return *cached, nil
+		}
+		if flight := d.formSupportFlights[formURL]; flight != nil {
+			d.formSupportMu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err == nil {
+					return flight.support, nil
+				}
+				if ctx.Err() == nil && (errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded)) {
+					continue
+				}
+				return hostv1.FormSupport{}, flight.err
+			case <-ctx.Done():
+				return hostv1.FormSupport{}, ctx.Err()
+			}
+		}
+		if d.formSupportFlights == nil {
+			d.formSupportFlights = make(map[string]*v1FormSupportFlight)
+		}
+		flight := &v1FormSupportFlight{done: make(chan struct{})}
+		d.formSupportFlights[formURL] = flight
+		d.formSupportMu.Unlock()
+
+		var (
+			support hostv1.FormSupport
+			err     error
+		)
+		func() {
+			completed := false
+			defer func() {
+				d.formSupportMu.Lock()
+				delete(d.formSupportFlights, formURL)
+				if completed && err == nil {
+					if d.formSupportCache == nil {
+						d.formSupportCache = make(map[string]*hostv1.FormSupport)
+					}
+					stored := support
+					d.formSupportCache[formURL] = &stored
+				}
+				flight.support = support
+				if completed {
+					flight.err = err
+				} else {
+					flight.err = errors.New("takoform v1: form support lookup aborted unexpectedly")
+				}
+				close(flight.done)
+				d.formSupportMu.Unlock()
+			}()
+			support, err = d.client.GetFormSupport(ctx, formURL)
+			completed = true
+		}()
+		return support, err
+	}
 }
 
 var _ provider.Provider = (*v1Provider)(nil)
@@ -156,6 +234,7 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 		resp.Diagnostics.AddAttributeError(path.Root("token_file"), "Conflicting token sources", "Configure either token or token_file, not both.")
 		return
 	}
+	var tokenSource func() (string, error)
 	if tokenFile != "" {
 		var err error
 		token, err = readBearerTokenFile(tokenFile)
@@ -163,21 +242,53 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 			resp.Diagnostics.AddAttributeError(path.Root("token_file"), "Invalid token file", "The configured bearer-token file is unavailable or insecure.")
 			return
 		}
+		pathCopy := tokenFile
+		tokenSource = func() (string, error) {
+			return readBearerTokenFile(pathCopy)
+		}
 	}
 	if token != "" && !v1BearerTokenPattern.MatchString(token) {
 		resp.Diagnostics.AddAttributeError(path.Root("token"), "Invalid bearer token", "Use a valid Takoform bearer credential.")
 		return
 	}
+	staticToken := token
+	if tokenSource != nil {
+		staticToken = ""
+	}
 
 	runtimeInputs := map[string]string{}
+	hasRuntimeInputs := false
 	if !cfg.RuntimeInputs.IsNull() && !cfg.RuntimeInputs.IsUnknown() {
-		resp.Diagnostics.Append(cfg.RuntimeInputs.ElementsAs(ctx, &runtimeInputs, false)...)
-		if resp.Diagnostics.HasError() {
+		elements := cfg.RuntimeInputs.Elements()
+		if len(elements) > v3RuntimeInputsMaximumBindings {
+			resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", fmt.Sprintf("runtime_inputs count must be in 0..%d", v3RuntimeInputsMaximumBindings))
 			return
+		}
+		for name, rawElem := range elements {
+			hasRuntimeInputs = true
+			if !v3SensitiveBindingNamePattern.MatchString(name) {
+				resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", "runtime_inputs binding name is invalid")
+				return
+			}
+			elem, ok := rawElem.(types.String)
+			if !ok {
+				resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", "runtime_inputs values must be strings")
+				return
+			}
+			if elem.IsUnknown() {
+				// Unknown elements (for example outputs of resources not yet created
+				// during plan) cannot be sent during plan; apply re-configures once known.
+				continue
+			}
+			if elem.IsNull() {
+				resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", fmt.Sprintf("runtime_inputs value for %q must not be null", name))
+				return
+			}
+			runtimeInputs[name] = elem.ValueString()
 		}
 	}
 	nonce := cfg.RuntimeInputNonce.ValueString()
-	if nonce != "" || len(runtimeInputs) > 0 {
+	if nonce != "" || hasRuntimeInputs {
 		if err := validateV1RuntimeInputNonce(nonce); err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("runtime_input_nonce"), "Invalid runtime_input_nonce", err.Error())
 			return
@@ -188,7 +299,11 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 		}
 	}
 
-	client := hostv1.New(endpoint, token, p.httpClient, hostv1.Options{AllowInsecureLoopback: allowLoopback})
+	client := hostv1.New(endpoint, staticToken, p.httpClient, hostv1.Options{
+		AllowInsecureLoopback: allowLoopback,
+		TokenSource:           tokenSource,
+		MaxRetries:            3,
+	})
 	discoveryCtx, cancel := context.WithTimeout(ctx, v1DiscoveryTimeout)
 	defer cancel()
 	var discovery hostv1.Discovery
@@ -206,7 +321,8 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 	data := &v1ProviderData{
 		client: client, discovery: discovery, settlementAllowanceID: allowanceID,
 		runtimeInputNonce: nonce, runtimeInputs: cloneV3RuntimeInputStrings(runtimeInputs),
-		offeringCache: make(map[v1OfferingRevisionKey]*hostv1.Offering),
+		offeringCache:    make(map[v1OfferingRevisionKey]*hostv1.Offering),
+		formSupportCache: make(map[string]*hostv1.FormSupport),
 	}
 	resp.ResourceData = data
 	resp.DataSourceData = data

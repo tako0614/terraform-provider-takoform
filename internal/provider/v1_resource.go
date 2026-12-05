@@ -63,6 +63,34 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	if req.Plan.Raw.IsNull() || !req.Plan.Raw.IsKnown() {
 		return
 	}
+	plannedName := v1StringValue(ctx, req.Plan, "name", &resp.Diagnostics)
+	plannedRef := v1StringValue(ctx, req.Plan, "client_reference", &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plannedName.IsNull() && !plannedName.IsUnknown() && !hostv1.ValidateIdentifier(plannedName.ValueString()) {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid Takoform Resource name", "name must be 1..128 ASCII letters, digits, '.', '_', or '-' starting with an ASCII letter or digit.")
+		return
+	}
+	if !plannedRef.IsNull() && !plannedRef.IsUnknown() && !hostv1.ValidateClientReference(plannedRef.ValueString()) {
+		resp.Diagnostics.AddAttributeError(path.Root("client_reference"), "Invalid client_reference", "client_reference must be valid UTF-8 of at most 128 Unicode scalar values.")
+		return
+	}
+	offeringSource := v1AttributeReader(req.Plan)
+	if !req.Config.Raw.IsNull() && req.Config.Raw.IsKnown() {
+		offeringSource = req.Config
+	}
+	cfgOfferingID := v1StringValue(ctx, offeringSource, "offering_id", &resp.Diagnostics)
+	cfgOfferingRev := v1StringValue(ctx, offeringSource, "offering_revision", &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !cfgOfferingRev.IsNull() && !cfgOfferingRev.IsUnknown() && cfgOfferingRev.ValueString() != "" &&
+		(cfgOfferingID.IsNull() || (!cfgOfferingID.IsUnknown() && cfgOfferingID.ValueString() == "")) {
+		resp.Diagnostics.AddAttributeError(path.Root("offering_revision"), "Missing offering_id", "offering_revision requires offering_id.")
+		return
+	}
+
 	var plannedFields map[string]tftypes.Value
 	if err := req.Plan.Raw.As(&plannedFields); err != nil {
 		resp.Diagnostics.AddError("Invalid typed Form plan", err.Error())
@@ -85,9 +113,40 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 	if edgev1.SupportsPrivateInputs(r.def.form) {
 		r.modifyPrivateInputPlan(ctx, req, resp, plannedSpec)
+		if resp.Diagnostics.HasError() {
+			return
+		}
 	}
 	r.modifyAllowancePlan(ctx, req, resp)
-	if req.State.Raw.IsNull() || !req.State.Raw.IsKnown() || r.def.spec == nil || !plannedSpec.IsKnown() {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if req.State.Raw.IsNull() || !req.State.Raw.IsKnown() {
+		return
+	}
+
+	var priorConfirmed types.Int64
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("confirmed_generation"), &priorConfirmed)...)
+	priorPhase := v1StringValue(ctx, req.State, "phase", &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if priorConfirmed.IsNull() {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("id"))
+	} else if !priorPhase.IsNull() && !priorPhase.IsUnknown() && priorPhase.ValueString() == "error" {
+		v1MarkMutationOutputsUnknown(ctx, resp)
+	}
+
+	if r.def.spec == nil {
+		return
+	}
+	if !plannedSpec.IsKnown() {
+		for _, field := range slices.Sorted(maps.Keys(r.def.spec)) {
+			if edgev1.SpecFieldRequiresReplace(r.def.form, v2WireName(field)) {
+				resp.RequiresReplace = append(resp.RequiresReplace, path.Root("spec"))
+				break
+			}
+		}
 		return
 	}
 
@@ -121,16 +180,21 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		if !edgev1.SpecFieldRequiresReplace(r.def.form, key) {
 			continue
 		}
-		changed := !reflect.DeepEqual(prior[key], next[key])
-		if next == nil {
-			known := v1KnownPlanValue(before[field], after[field])
-			if known.Equal(before[field]) {
-				continue
-			}
+		var changed bool
+		if next != nil {
+			changed = !reflect.DeepEqual(prior[key], next[key])
+		} else if !after[field].IsFullyKnown() {
+			// An immutable field that is itself unknown or contains any unknown
+			// nested attribute/element (such as spec.bundle.resource_uid when an
+			// upstream WorkerBundle is being replaced) requires replacement.
+			changed = true
+		} else if after[field].Equal(before[field]) {
+			continue
+		} else {
 			// Normalize the known change against prior values so equivalent
 			// inputs, such as hostname spellings, preserve their identity.
 			fields := maps.Clone(before)
-			fields[field] = known
+			fields[field] = after[field]
 			candidate := maps.Clone(priorFields)
 			candidate["spec"] = tftypes.NewValue(priorSpec.Type(), fields)
 			candidatePlan := tfsdk.Plan{Schema: req.Plan.Schema, Raw: tftypes.NewValue(req.Plan.Raw.Type(), candidate)}
@@ -145,55 +209,142 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 }
 
-// v1KnownPlanValue retains known fields inside a partial object, combining
-// them with the prior value for comparisons. Sets have no stable element index.
-func v1KnownPlanValue(prior, planned tftypes.Value) tftypes.Value {
-	if planned.IsFullyKnown() {
-		return planned
+func v1SensitiveVarsAdded(state tfsdk.State, plannedSpec tftypes.Value) bool {
+	if state.Raw.IsNull() || !state.Raw.IsKnown() || !plannedSpec.IsKnown() || plannedSpec.IsNull() {
+		return false
 	}
-	if !planned.IsKnown() {
-		return prior
+	var priorFields map[string]tftypes.Value
+	if state.Raw.As(&priorFields) != nil {
+		return false
 	}
-	if _, object := planned.Type().(tftypes.Object); !object {
-		return prior
+	priorSpec := priorFields["spec"]
+	if !priorSpec.IsKnown() || priorSpec.IsNull() {
+		return false
 	}
-	if prior.IsNull() {
-		return planned
+	var priorSpecFields, nextSpecFields map[string]tftypes.Value
+	if priorSpec.As(&priorSpecFields) != nil || plannedSpec.As(&nextSpecFields) != nil {
+		return false
 	}
-	var before, after map[string]tftypes.Value
-	if prior.As(&before) != nil || planned.As(&after) != nil {
-		return prior
+	priorRaw, okPrior := priorSpecFields["required_sensitive_vars"]
+	nextRaw, okNext := nextSpecFields["required_sensitive_vars"]
+	if !okPrior || !okNext || !priorRaw.IsKnown() || !nextRaw.IsKnown() {
+		return false
 	}
-	for field, value := range after {
-		after[field] = v1KnownPlanValue(before[field], value)
+	priorSet := make(map[string]bool)
+	if !priorRaw.IsNull() {
+		var items []tftypes.Value
+		if priorRaw.As(&items) == nil {
+			for _, item := range items {
+				var s string
+				if item.IsKnown() && !item.IsNull() && item.As(&s) == nil {
+					priorSet[s] = true
+				}
+			}
+		}
 	}
-	return tftypes.NewValue(planned.Type(), after)
+	if nextRaw.IsNull() {
+		return false
+	}
+	var nextItems []tftypes.Value
+	if nextRaw.As(&nextItems) != nil {
+		return false
+	}
+	for _, item := range nextItems {
+		if !item.IsKnown() {
+			return true
+		}
+		var s string
+		if !item.IsNull() && item.As(&s) == nil && !priorSet[s] {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *v1Resource) modifyPrivateInputPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, spec tftypes.Value) {
 	var fields map[string]tftypes.Value
 	var names []tftypes.Value
-	if spec.IsKnown() && !spec.IsNull() && spec.As(&fields) == nil && fields["required_sensitive_vars"].IsKnown() {
-		_ = fields["required_sensitive_vars"].As(&names)
+	namesKnown := false
+	if spec.IsKnown() && !spec.IsNull() && spec.As(&fields) == nil {
+		if raw, ok := fields["required_sensitive_vars"]; ok && raw.IsKnown() {
+			namesKnown = true
+			if !raw.IsNull() {
+				_ = raw.As(&names)
+			}
+		}
 	}
-	nonce := v1StringValue(ctx, req.Plan, "private_input_nonce", &resp.Diagnostics)
 	noncePath := path.Root("private_input_nonce")
-	if len(names) > 0 && r.data != nil && r.data.runtimeInputNonce != "" {
-		var configured types.String
-		if !req.Config.Raw.IsNull() && req.Config.Raw.IsKnown() {
-			configured = v1StringValue(ctx, req.Config, "private_input_nonce", &resp.Diagnostics)
-		}
-		if configured.IsNull() {
-			nonce = types.StringValue(r.data.runtimeInputNonce)
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, nonce)...)
-		} else if !configured.IsUnknown() && configured.ValueString() != r.data.runtimeInputNonce {
-			resp.Diagnostics.AddAttributeError(noncePath, "Private input nonce mismatch", "Use the same nonce on this Resource and its provider instance.")
-		}
+	nonce := v1StringValue(ctx, req.Plan, "private_input_nonce", &resp.Diagnostics)
+	configured := types.StringNull()
+	if !req.Config.Raw.IsNull() && req.Config.Raw.IsKnown() {
+		configured = v1StringValue(ctx, req.Config, "private_input_nonce", &resp.Diagnostics)
 	}
-	if req.State.Raw.IsNull() || !req.State.Raw.IsKnown() || nonce.IsNull() || nonce.IsUnknown() {
+	hasState := !req.State.Raw.IsNull() && req.State.Raw.IsKnown()
+	prior := types.StringNull()
+	if hasState {
+		prior = v1StringValue(ctx, req.State, "private_input_nonce", &resp.Diagnostics)
+	}
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	prior := v1StringValue(ctx, req.State, "private_input_nonce", &resp.Diagnostics)
+
+	providerNonce := ""
+	if r.data != nil {
+		providerNonce = r.data.runtimeInputNonce
+	}
+
+	if namesKnown && len(names) == 0 {
+		if !configured.IsNull() && !configured.IsUnknown() {
+			resp.Diagnostics.AddAttributeError(noncePath, "Unexpected private_input_nonce", "private_input_nonce cannot be set when spec.required_sensitive_vars is empty.")
+			return
+		}
+		if hasState && configured.IsNull() && nonce.IsUnknown() && !prior.IsUnknown() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, prior)...)
+		}
+		return
+	}
+
+	if len(names) > 0 && r.data != nil {
+		if providerNonce == "" {
+			nonceChanging := hasState && !nonce.IsNull() && !nonce.IsUnknown() && !prior.IsUnknown() && !nonce.Equal(prior)
+			if (!configured.IsNull() && !configured.IsUnknown()) || nonceChanging {
+				resp.Diagnostics.AddAttributeError(noncePath, "Missing provider runtime_input_nonce", "Set runtime_input_nonce on the provider to match private_input_nonce before planning a private-input mutation.")
+				return
+			}
+			if hasState && configured.IsNull() && nonce.IsUnknown() && !prior.IsUnknown() {
+				nonce = prior
+				resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, nonce)...)
+			}
+		} else {
+			if configured.IsNull() {
+				// Imported resources have a null prior private_input_nonce. Do not
+				// auto-populate runtime_input_nonce onto them so importing a live
+				// resource never forces replacement or drift when another resource
+				// uses runtime_input_nonce on the same provider.
+				skipAutoPopulate := hasState && prior.IsNull() &&
+					!(r.def.form == edgev1.ContainerURL && v1SensitiveVarsAdded(req.State, spec))
+				if skipAutoPopulate {
+					if nonce.IsUnknown() {
+						nonce = types.StringNull()
+						resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, nonce)...)
+					}
+				} else {
+					nonce = types.StringValue(providerNonce)
+					resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, nonce)...)
+				}
+			} else if !configured.IsUnknown() && configured.ValueString() != providerNonce {
+				resp.Diagnostics.AddAttributeError(noncePath, "Private input nonce mismatch", "Use the same nonce on this Resource and its provider instance.")
+				return
+			}
+		}
+	} else if hasState && configured.IsNull() && nonce.IsUnknown() && !prior.IsUnknown() && providerNonce == "" {
+		nonce = prior
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, noncePath, nonce)...)
+	}
+
+	if !hasState || nonce.IsNull() || nonce.IsUnknown() {
+		return
+	}
 	if prior.IsUnknown() || nonce.Equal(prior) {
 		return
 	}
@@ -272,7 +423,7 @@ func (r *v1Resource) Create(ctx context.Context, req resource.CreateRequest, res
 		reference = uuid.NewString()
 	}
 
-	support, err := r.data.client.GetFormSupport(ctx, r.def.form)
+	support, err := r.data.getFormSupport(ctx, r.def.form)
 	if err != nil {
 		v1HostError(&resp.Diagnostics, "Host does not confirm support for "+r.def.form, err)
 		return
@@ -303,16 +454,34 @@ func (r *v1Resource) Create(ctx context.Context, req resource.CreateRequest, res
 			resp.Diagnostics.AddError("Takoform Resource name already exists", fmt.Sprintf("A Resource named %q already exists for %s. To manage it in this state, run terraform import with its exact Resource UID, or choose a different name.", name, r.def.form))
 			return
 		}
-		// A configured reference may belong to another state. The Host also
-		// cannot attest which private input values an ambiguous request retained.
-		if generatedReference && inputs == nil && ctx.Err() == nil && hostv1.IsCreateResourceOutcomeUncertain(err) {
-			recovered, recoveryErr := r.findAttemptedCreate(ctx, reference)
-			if recoveryErr != nil {
-				v1HostError(&resp.Diagnostics, "Cannot recover Takoform create", recoveryErr)
-			} else if recovered != nil {
-				r.finishCreate(ctx, planned, intent, *recovered, true, &resp.State, &resp.Diagnostics)
+		if ctx.Err() == nil && hostv1.IsCreateResourceOutcomeUncertain(err) {
+			// First attempt a bounded idempotent replay using the exact same
+			// Idempotency-Key. The Host verifies payload parity (including
+			// privateInputs and caller-supplied clientReference) before replaying.
+			if replayOp, replayErr := r.replayUncertainCreate(ctx, intent, err); replayErr == nil {
+				r.finishCreate(ctx, planned, intent, replayOp, false, &resp.State, &resp.Diagnostics)
 				return
+			} else if !hostv1.IsCreateResourceOutcomeUncertain(replayErr) && !hostv1.IsNameConflict(replayErr) {
+				v1HostError(&resp.Diagnostics, "Takoform create did not return an Operation", replayErr)
+				return
+			} else {
+				err = replayErr
 			}
+			// A configured reference may belong to another state. The Host also
+			// cannot attest which private input values an ambiguous request retained.
+			if generatedReference && inputs == nil && ctx.Err() == nil {
+				recovered, recoveryErr := r.findAttemptedCreate(ctx, reference)
+				if recoveryErr != nil {
+					v1HostError(&resp.Diagnostics, "Cannot recover Takoform create", recoveryErr)
+				} else if recovered != nil {
+					r.finishCreate(ctx, planned, intent, *recovered, true, &resp.State, &resp.Diagnostics)
+					return
+				}
+			}
+		}
+		if hostv1.IsNameConflict(err) {
+			resp.Diagnostics.AddError("Takoform Resource name already exists", fmt.Sprintf("A Resource named %q already exists for %s. To manage it in this state, run terraform import with its exact Resource UID, or choose a different name.", name, r.def.form))
+			return
 		}
 		v1HostError(&resp.Diagnostics, "Takoform create did not return an Operation", err)
 		return
@@ -363,7 +532,7 @@ func (r *v1Resource) Update(ctx context.Context, req resource.UpdateRequest, res
 		priorNonce = v1StringValue(ctx, req.State, "private_input_nonce", &resp.Diagnostics).ValueString()
 		plannedNonce := v1StringValue(ctx, req.Plan, "private_input_nonce", &resp.Diagnostics)
 		nonceChanged = len(v1SensitiveNames(next)) > 0 &&
-			(r.data.runtimeInputNonce != "" && r.data.runtimeInputNonce != priorNonce ||
+			((priorNonce != "" && r.data.runtimeInputNonce != "" && r.data.runtimeInputNonce != priorNonce) ||
 				!plannedNonce.IsNull() && !plannedNonce.IsUnknown() && plannedNonce.ValueString() != priorNonce)
 	}
 	if resp.Diagnostics.HasError() {
@@ -439,8 +608,9 @@ func (r *v1Resource) Update(ctx context.Context, req resource.UpdateRequest, res
 	record, op, err := r.updateSpec(ctx, uid, generation, next, inputs, force.ValueBool())
 	failed := op != nil && op.Status == "failed"
 	if err != nil || failed {
-		if record.UID != "" {
-			r.writeCheckedResource(ctx, &resp.State, record, &resp.Diagnostics)
+		wrote := record.UID != "" && r.writeCheckedResource(ctx, &resp.State, record, &resp.Diagnostics)
+		if !wrote && failed {
+			r.recordFailedOperationMetadata(ctx, &resp.State, *op, &resp.Diagnostics)
 		}
 		if failed {
 			r.recordOperationFailure(ctx, &resp.State, *op, &resp.Diagnostics)
@@ -488,16 +658,22 @@ func (r *v1Resource) Delete(ctx context.Context, req resource.DeleteRequest, res
 	}
 	op, err = r.waitForOperation(ctx, op)
 	if err != nil {
-		if _, readErr := r.data.client.GetResource(ctx, uid, false); hostv1.IsNotFound(readErr) {
+		record, readErr := r.data.client.GetResource(ctx, uid, false)
+		if hostv1.IsNotFound(readErr) {
 			resp.State.RemoveResource(ctx)
 			return
+		}
+		if readErr == nil {
+			r.writeCheckedResource(ctx, &resp.State, record, &resp.Diagnostics)
 		}
 		v1HostError(&resp.Diagnostics, "Cannot confirm Takoform deletion", err)
 		return
 	}
 	if op.Status == "failed" {
-		if record, readErr := r.data.client.GetResource(ctx, uid, false); readErr == nil {
-			r.writeCheckedResource(ctx, &resp.State, record, &resp.Diagnostics)
+		record, readErr := r.data.client.GetResource(ctx, uid, false)
+		wrote := readErr == nil && r.writeCheckedResource(ctx, &resp.State, record, &resp.Diagnostics)
+		if !wrote {
+			r.recordFailedOperationMetadata(ctx, &resp.State, op, &resp.Diagnostics)
 		}
 		r.recordOperationFailure(ctx, &resp.State, op, &resp.Diagnostics)
 		return
@@ -510,6 +686,25 @@ func v1SensitiveNames(spec map[string]any) []any {
 	return names
 }
 
+func v1SensitiveNamesSubset(next, confirmed []any) bool {
+	if len(next) == 0 {
+		return true
+	}
+	existing := make(map[string]bool, len(confirmed))
+	for _, raw := range confirmed {
+		if name, ok := raw.(string); ok {
+			existing[name] = true
+		}
+	}
+	for _, raw := range next {
+		name, ok := raw.(string)
+		if !ok || !existing[name] {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *v1Resource) privateInputs(ctx context.Context, plan tfsdk.Plan, spec, priorSpec map[string]any, priorNonce string, create bool) (*map[string]string, error) {
 	names := v1SensitiveNames(spec)
 	if len(names) == 0 {
@@ -520,11 +715,11 @@ func (r *v1Resource) privateInputs(ctx context.Context, plan tfsdk.Plan, spec, p
 	if diags.HasError() {
 		return nil, errors.New("cannot read private_input_nonce from the plan")
 	}
-	changed := !reflect.DeepEqual(names, v1SensitiveNames(priorSpec))
-	if !create && !changed &&
-		(nonce.IsNull() || nonce.IsUnknown() || nonce.ValueString() == priorNonce) &&
-		(r.data.runtimeInputNonce == "" || r.data.runtimeInputNonce == priorNonce) {
-		return nil, nil // Omission preserves the Host's retained inputs.
+	added := !v1SensitiveNamesSubset(names, v1SensitiveNames(priorSpec))
+	nonceRotation := (!nonce.IsNull() && !nonce.IsUnknown() && nonce.ValueString() != priorNonce) ||
+		(priorNonce != "" && r.data.runtimeInputNonce != "" && r.data.runtimeInputNonce != priorNonce)
+	if !create && !added && !nonceRotation {
+		return nil, nil // Omission preserves the Host's retained inputs (including subset shrinks).
 	}
 	if r.data.runtimeInputNonce == "" || !nonce.IsNull() && !nonce.IsUnknown() && nonce.ValueString() != r.data.runtimeInputNonce {
 		return nil, errors.New("supply runtime_input_nonce and matching runtime_inputs to the same provider instance and re-plan")
@@ -563,8 +758,15 @@ func (r *v1Resource) writeCheckedResource(ctx context.Context, state *tfsdk.Stat
 
 func v1HostError(diags *diag.Diagnostics, summary string, err error) {
 	var problem *hostv1.ProblemError
-	if errors.As(err, &problem) && problem.Type != "" {
-		diags.AddError(summary, fmt.Sprintf("%v (%s)", err, problem.Type))
+	if errors.As(err, &problem) {
+		detail := err.Error()
+		if problem.Type != "" {
+			detail = fmt.Sprintf("%s (%s)", detail, problem.Type)
+		}
+		if problem.OperationID != "" {
+			detail = fmt.Sprintf("%s [operationId=%s]", detail, problem.OperationID)
+		}
+		diags.AddError(summary, detail)
 		return
 	}
 	diags.AddError(summary, err.Error())

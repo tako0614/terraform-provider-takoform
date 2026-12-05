@@ -112,14 +112,14 @@ func TestV1TypedSpecValidationRejectsInvalidPublishedFormInput(t *testing.T) {
 	)
 	valid := types.ObjectValueMust(
 		map[string]attr.Type{"worker": spec.Attributes["worker"].GetType(), "hostname": spec.Attributes["hostname"].GetType()},
-		map[string]attr.Value{"worker": workerValue, "hostname": types.StringValue("api.example.com")},
+		map[string]attr.Value{"worker": workerValue, "hostname": v1HostnameSemanticStringValue{StringValue: types.StringValue("api.example.com")}},
 	)
 	if _, err := v1SpecFromValue(context.Background(), valid, candidate.def); err != nil {
 		t.Fatalf("valid typed WorkerCustomDomain spec rejected: %v", err)
 	}
 	invalid := types.ObjectValueMust(
 		map[string]attr.Type{"worker": spec.Attributes["worker"].GetType(), "hostname": spec.Attributes["hostname"].GetType()},
-		map[string]attr.Value{"worker": workerValue, "hostname": types.StringValue("not a valid hostname")},
+		map[string]attr.Value{"worker": workerValue, "hostname": v1HostnameSemanticStringValue{StringValue: types.StringValue("not a valid hostname")}},
 	)
 	if _, err := v1SpecFromValue(context.Background(), invalid, candidate.def); err == nil {
 		t.Fatal("invalid published WorkerCustomDomain hostname was accepted")
@@ -256,21 +256,20 @@ func TestV1ConfigureChecksDiscoveredRootAndReadsTokenFile(t *testing.T) {
 		}
 	})
 
-	t.Run("private token file", func(t *testing.T) {
-		tokenPath := filepath.Join(t.TempDir(), "token")
-		if err := os.WriteFile(tokenPath, []byte("file-token"), 0o600); err != nil {
+	t.Run("private token file rotates per request", func(t *testing.T) {
+		dir := t.TempDir()
+		tokenPath := filepath.Join(dir, "token")
+		if err := os.WriteFile(tokenPath, []byte("file-token-v1"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var paths []string
+		var paths, authHeaders []string
 		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			paths = append(paths, req.URL.Path)
 			if req.URL.Path == "/.well-known/takoform" {
 				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
 			}
 			if req.URL.Path == "/api/me" {
-				if got := req.Header.Get("Authorization"); got != "Bearer file-token" {
-					t.Errorf("token-file auth header = %q, want Bearer file-token", got)
-				}
+				authHeaders = append(authHeaders, req.Header.Get("Authorization"))
 				return v1HTTPResponse(http.StatusOK, `{"principal":"principal-1","label":null,"actor":null,"sessionId":null}`), nil
 			}
 			return v1HTTPResponse(http.StatusNotFound, `{}`), nil
@@ -284,10 +283,24 @@ func TestV1ConfigureChecksDiscoveredRootAndReadsTokenFile(t *testing.T) {
 		}
 		data := response.ResourceData.(*v1ProviderData)
 		if _, err := data.client.Me(context.Background()); err != nil {
-			t.Fatalf("authenticated request with token-file value: %v", err)
+			t.Fatalf("first authenticated request with token-file value: %v", err)
 		}
-		if strings.Join(paths, ",") != "/.well-known/takoform,/api/me" {
+		// Atomically rotate the token file via rename.
+		nextPath := filepath.Join(dir, "token.next")
+		if err := os.WriteFile(nextPath, []byte("file-token-v2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(nextPath, tokenPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := data.client.Me(context.Background()); err != nil {
+			t.Fatalf("second authenticated request after token-file rotation: %v", err)
+		}
+		if strings.Join(paths, ",") != "/.well-known/takoform,/api/me,/api/me" {
 			t.Fatalf("request paths = %v", paths)
+		}
+		if strings.Join(authHeaders, ",") != "Bearer file-token-v1,Bearer file-token-v2" {
+			t.Fatalf("auth headers = %v, want rotated tokens", authHeaders)
 		}
 	})
 }
@@ -757,4 +770,100 @@ func v1ConfigureForTest(t *testing.T, httpClient *http.Client, values map[string
 		Raw:    v1ProviderRawConfig(t, schemaResponse.Schema, values),
 	}}, &response)
 	return response
+}
+
+func TestV1AddressFormsExposeHostnameAndValidateExactHTTPSURL(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name    string
+		form    string
+		urlAttr string
+		spec    map[string]any
+	}{
+		{
+			name:    "WorkerEndpoint",
+			form:    edgev1.WorkerEndpointURL,
+			urlAttr: "endpoint_url",
+			spec:    map[string]any{"worker": map[string]any{"resourceUid": "worker-1"}},
+		},
+		{
+			name:    "WorkerCustomDomain",
+			form:    edgev1.WorkerCustomDomainURL,
+			urlAttr: "url",
+			spec:    map[string]any{"worker": map[string]any{"resourceUid": "worker-1"}, "hostname": "app.example.net"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &v1Resource{def: v1FormByURLForTest(t, tc.form)}
+			schemaResp := v1SchemaForTest(t, r)
+			if _, ok := schemaResp.Schema.Attributes["hostname"].(resourceschema.StringAttribute); !ok {
+				t.Fatalf("%s schema missing computed hostname attribute", tc.name)
+			}
+			if _, ok := schemaResp.Schema.Attributes[tc.urlAttr].(resourceschema.StringAttribute); !ok {
+				t.Fatalf("%s schema missing computed %s attribute", tc.name, tc.urlAttr)
+			}
+
+			state := tfsdk.State{Schema: schemaResp.Schema, Raw: v1RawResource(t, schemaResp, nil)}
+			validRecord := hostv1.Resource{
+				UID: "addr-1", Form: tc.form, Name: "addr", Generation: 1, Phase: "idle",
+				Spec: tc.spec, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: tc.spec},
+				Observed: map[string]any{}, Output: map[string]any{"hostname": "app.example.net", "url": "https://app.example.net/"},
+				LastOperation: "op-1", CreatedAt: "2026-12-04T10:00:00Z",
+			}
+			var diags diag.Diagnostics
+			v1WriteResource(ctx, &state, r.def, validRecord, &diags)
+			if diags.HasError() {
+				t.Fatalf("valid address output rejected: %v", diags)
+			}
+			if got := v1StringValue(ctx, state, "hostname", &diags).ValueString(); got != "app.example.net" {
+				t.Fatalf("hostname = %q, want app.example.net", got)
+			}
+			if got := v1StringValue(ctx, state, tc.urlAttr, &diags).ValueString(); got != "https://app.example.net/" {
+				t.Fatalf("%s = %q, want https://app.example.net/", tc.urlAttr, got)
+			}
+
+			for _, bad := range []struct {
+				label  string
+				output map[string]any
+			}{
+				{"mismatched url host", map[string]any{"hostname": "app.example.net", "url": "https://other.example.net/"}},
+				{"missing trailing slash", map[string]any{"hostname": "app.example.net", "url": "https://app.example.net"}},
+				{"extra path", map[string]any{"hostname": "app.example.net", "url": "https://app.example.net/v1"}},
+				{"missing hostname", map[string]any{"url": "https://app.example.net/"}},
+				{"missing url", map[string]any{"hostname": "app.example.net"}},
+				{"non-canonical hostname", map[string]any{"hostname": "APP.example.net", "url": "https://APP.example.net/"}},
+				{"credentials in url", map[string]any{"hostname": "app.example.net", "url": "https://secret@app.example.net/"}},
+			} {
+				t.Run(bad.label, func(t *testing.T) {
+					rec := validRecord
+					rec.Output = bad.output
+					copyState := state
+					var badDiags diag.Diagnostics
+					v1WriteResource(ctx, &copyState, r.def, rec, &badDiags)
+					if !badDiags.HasError() || !copyState.Raw.Equal(state.Raw) {
+						t.Fatalf("invalid output %#v should fail closed without mutating state: diags=%v", bad.output, badDiags)
+					}
+					if strings.Contains(badDiags[0].Detail(), "secret") {
+						t.Fatalf("diagnostic leaked credentials: %v", badDiags)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestV1HostErrorSurfacesOperationID(t *testing.T) {
+	var diags diag.Diagnostics
+	v1HostError(&diags, "Busy", &hostv1.ProblemError{
+		StatusCode:  http.StatusConflict,
+		Type:        hostv1.ProblemResourceBusy,
+		OperationID: "op-blocking-42",
+	})
+	if len(diags) != 1 {
+		t.Fatalf("got %d diagnostics, want 1", len(diags))
+	}
+	detail := diags[0].Detail()
+	if !strings.Contains(detail, string(hostv1.ProblemResourceBusy)) || !strings.Contains(detail, "op-blocking-42") {
+		t.Fatalf("v1HostError detail = %q, want problem type and operationId", detail)
+	}
 }

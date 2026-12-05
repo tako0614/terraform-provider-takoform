@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
@@ -355,63 +356,186 @@ func TestV1InPlaceQueueUpdatePlanPreservesIdentityAndBilling(t *testing.T) {
 		}
 	})
 
-	t.Run("switching offering_id preserves client_reference while leaving revision and allowance unknown", func(t *testing.T) {
-		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.Method == http.MethodGet && req.URL.Path == hostv1.DiscoveryPath {
-				return v1HTTPResponse(http.StatusOK, settlementDiscovery), nil
+	t.Run("switching offering_id under real OpenTofu ProposedNewState (paid->paid, paid->free, revision change)", func(t *testing.T) {
+		simulateProposed := func(t *testing.T, prior, cfg tftypes.Value) tftypes.Value {
+			t.Helper()
+			var priorAttrs, cfgAttrs map[string]tftypes.Value
+			if err := prior.As(&priorAttrs); err != nil {
+				t.Fatal(err)
 			}
-			t.Fatalf("unexpected request %s %s", req.Method, req.URL)
-			return nil, nil
-		})}
-		server := v1ProtoServerForTest(t, client, map[string]tftypes.Value{
-			"endpoint":                tftypes.NewValue(tftypes.String, "https://host.example"),
-			"settlement_allowance_id": tftypes.NewValue(tftypes.String, "allow-1"),
-		})
-		prior := makeState(t, def, emptyState(), hostv1.Resource{
-			UID: "queue-uid", Name: "my-queue", Form: form, ClientReference: ptrV1String("ref-uuid-3"),
-			Generation: 1, Phase: "idle", Spec: map[string]any{"messageRetentionSeconds": 3600},
-			Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: map[string]any{"messageRetentionSeconds": 3600}},
-			Observed:  map[string]any{}, Output: map[string]any{}, LastOperation: "op-1", CreatedAt: now,
-			Billing: &hostv1.ResourceBilling{Offering: hostv1.OfferingRef{ID: "queue-free", Revision: "rev-1"}, ExitGraceSeconds: 30},
-		})
-		baseCfg := specFor(t, 3600)
-		var cfgAttrs map[string]tftypes.Value
-		if err := baseCfg.As(&cfgAttrs); err != nil {
-			t.Fatal(err)
+			if err := cfg.As(&cfgAttrs); err != nil {
+				t.Fatal(err)
+			}
+			proposedAttrs := maps.Clone(cfgAttrs)
+			// Real OpenTofu copies prior values for Optional+Computed and Computed attributes
+			// when they are null in Config!
+			for _, k := range []string{"id", "client_reference", "offering_id", "offering_revision", "allowance_id", "generation", "confirmed_generation", "phase", "observed_json", "output_json", "last_operation"} {
+				if proposedAttrs[k].IsNull() {
+					proposedAttrs[k] = priorAttrs[k]
+				}
+			}
+			return tftypes.NewValue(cfg.Type(), proposedAttrs)
 		}
-		cfgAttrs = maps.Clone(cfgAttrs)
-		cfgAttrs["offering_id"] = tftypes.NewValue(tftypes.String, "queue-paid")
-		cfg := tftypes.NewValue(baseCfg.Type(), cfgAttrs)
 
-		resp, err := server.PlanResourceChange(t.Context(), &tfprotov6.PlanResourceChangeRequest{
-			TypeName:         def.typeName,
-			PriorState:       v1DynamicValueForTest(t, prior),
-			ProposedNewState: v1DynamicValueForTest(t, cfg),
-			Config:           v1DynamicValueForTest(t, cfg),
-		})
-		if err != nil || len(resp.Diagnostics) != 0 {
-			t.Fatalf("PlanResourceChange failed: err=%v diags=%v", err, resp.Diagnostics)
-		}
-		planned, err := resp.PlannedState.Unmarshal(cfg.Type())
-		if err != nil {
-			t.Fatal(err)
-		}
-		var attrs map[string]tftypes.Value
-		if err := planned.As(&attrs); err != nil {
-			t.Fatal(err)
-		}
-		var gotRef, gotOffering string
-		if !attrs["client_reference"].IsKnown() || attrs["client_reference"].As(&gotRef) != nil || gotRef != "ref-uuid-3" {
-			t.Fatalf("client_reference = %v, want ref-uuid-3", attrs["client_reference"])
-		}
-		if !attrs["offering_id"].IsKnown() || attrs["offering_id"].As(&gotOffering) != nil || gotOffering != "queue-paid" {
-			t.Fatalf("offering_id = %v, want queue-paid", attrs["offering_id"])
-		}
-		if attrs["offering_revision"].IsKnown() {
-			t.Fatalf("offering_revision must stay unknown when offering_id changes, got %v", attrs["offering_revision"])
-		}
-		if attrs["allowance_id"].IsKnown() {
-			t.Fatalf("allowance_id must stay unknown when offering_id changes, got %v", attrs["allowance_id"])
+		for _, tc := range []struct {
+			name            string
+			targetOffering  string
+			targetRevision  string
+			targetPricing   string
+			wantRevUnknown  bool
+			wantAllowUnk    bool
+			wantFinalRev    string
+			wantFinalAllow  string
+			wantFinalIsNull bool
+		}{
+			{
+				name:           "paid to paid switch",
+				targetOffering: "queue-paid-v2",
+				targetPricing:  "metered",
+				wantRevUnknown: true,
+				wantAllowUnk:   true,
+				wantFinalRev:   "rev-2",
+				wantFinalAllow: "allow-default",
+			},
+			{
+				name:            "paid to free switch",
+				targetOffering:  "queue-free",
+				targetPricing:   "free",
+				wantRevUnknown:  true,
+				wantAllowUnk:    true,
+				wantFinalRev:    "rev-free-1",
+				wantFinalIsNull: true,
+			},
+			{
+				name:           "same paid offering revision change",
+				targetOffering: "queue-paid",
+				targetRevision: "rev-2",
+				targetPricing:  "metered",
+				wantRevUnknown: false,
+				wantAllowUnk:   true,
+				wantFinalRev:   "rev-2",
+				wantFinalAllow: "allow-default",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var billingWrites int
+				record := hostv1.Resource{
+					UID: "queue-uid", Name: "my-queue", Form: form, ClientReference: ptrV1String("ref-uuid-3"),
+					Generation: 1, Phase: "idle", Spec: map[string]any{"messageRetentionSeconds": 3600},
+					Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: map[string]any{"messageRetentionSeconds": 3600}},
+					Observed:  map[string]any{}, Output: map[string]any{}, LastOperation: "op-1", CreatedAt: now,
+					Billing: &hostv1.ResourceBilling{
+						Offering: hostv1.OfferingRef{ID: "queue-paid", Revision: "rev-1"}, AllowanceID: ptrV1String("allow-old"), ExitGraceSeconds: 30,
+					},
+				}
+				client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.Method + " " + req.URL.Path {
+					case "GET " + hostv1.DiscoveryPath:
+						return v1HTTPResponse(http.StatusOK, settlementDiscovery), nil
+					case "GET /api/offerings":
+						return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"id":%q,"revision":%q,"form":%q,"pricing":%q,"asset":"USD","taxMode":"exclusive","billingPrecision":2,"components":[],"acceptedMethods":[],"exitGraceSeconds":30,"termsUrl":"https://host.example/terms"}],"nextCursor":null}`, tc.targetOffering, tc.wantFinalRev, form, tc.targetPricing)), nil
+					case "GET /api/offerings/queue-paid/revisions/rev-2":
+						return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"id":"queue-paid","revision":"rev-2","form":%q,"pricing":"metered","asset":"USD","taxMode":"exclusive","billingPrecision":2,"components":[],"acceptedMethods":[],"exitGraceSeconds":30,"termsUrl":"https://host.example/terms"}`, form)), nil
+					case "POST /api/resources/queue-uid/billing":
+						billingWrites++
+						record.Generation = 2
+						record.Billing.Offering = hostv1.OfferingRef{ID: tc.targetOffering, Revision: tc.wantFinalRev}
+						if tc.wantFinalIsNull {
+							record.Billing.AllowanceID = nil
+						} else {
+							record.Billing.AllowanceID = ptrV1String(tc.wantFinalAllow)
+						}
+						return v1HTTPResponse(http.StatusOK, mustV1JSON(t, record)), nil
+					default:
+						t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+						return nil, nil
+					}
+				})}
+				server := v1ProtoServerForTest(t, client, map[string]tftypes.Value{
+					"endpoint":                tftypes.NewValue(tftypes.String, "https://host.example"),
+					"settlement_allowance_id": tftypes.NewValue(tftypes.String, "allow-default"),
+				})
+				prior := makeState(t, def, emptyState(), record)
+				baseCfg := specFor(t, 3600)
+				var cfgAttrs map[string]tftypes.Value
+				if err := baseCfg.As(&cfgAttrs); err != nil {
+					t.Fatal(err)
+				}
+				cfgAttrs = maps.Clone(cfgAttrs)
+				cfgAttrs["offering_id"] = tftypes.NewValue(tftypes.String, tc.targetOffering)
+				if tc.targetRevision != "" {
+					cfgAttrs["offering_revision"] = tftypes.NewValue(tftypes.String, tc.targetRevision)
+				}
+				cfg := tftypes.NewValue(baseCfg.Type(), cfgAttrs)
+				proposed := simulateProposed(t, prior, cfg)
+
+				planResp, err := server.PlanResourceChange(t.Context(), &tfprotov6.PlanResourceChangeRequest{
+					TypeName:         def.typeName,
+					PriorState:       v1DynamicValueForTest(t, prior),
+					ProposedNewState: v1DynamicValueForTest(t, proposed),
+					Config:           v1DynamicValueForTest(t, cfg),
+				})
+				if err != nil || len(planResp.Diagnostics) != 0 {
+					t.Fatalf("PlanResourceChange failed: err=%v diags=%v", err, planResp.Diagnostics)
+				}
+				planned, err := planResp.PlannedState.Unmarshal(cfg.Type())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var attrs map[string]tftypes.Value
+				if err := planned.As(&attrs); err != nil {
+					t.Fatal(err)
+				}
+				var gotRef, gotOffering string
+				if !attrs["client_reference"].IsKnown() || attrs["client_reference"].As(&gotRef) != nil || gotRef != "ref-uuid-3" {
+					t.Fatalf("client_reference = %v, want ref-uuid-3", attrs["client_reference"])
+				}
+				if !attrs["offering_id"].IsKnown() || attrs["offering_id"].As(&gotOffering) != nil || gotOffering != tc.targetOffering {
+					t.Fatalf("offering_id = %v, want %q", attrs["offering_id"], tc.targetOffering)
+				}
+				if attrs["offering_revision"].IsKnown() == tc.wantRevUnknown {
+					t.Fatalf("offering_revision = %v, want unknown=%t", attrs["offering_revision"], tc.wantRevUnknown)
+				}
+				if attrs["allowance_id"].IsKnown() == tc.wantAllowUnk {
+					t.Fatalf("allowance_id = %v, want unknown=%t", attrs["allowance_id"], tc.wantAllowUnk)
+				}
+				if attrs["generation"].IsKnown() {
+					t.Fatalf("generation must be unknown when billing changes, got %v", attrs["generation"])
+				}
+
+				// Apply the exact planned state to verify zero plan-vs-apply inconsistency!
+				applyResp, err := server.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+					TypeName:     def.typeName,
+					PriorState:   v1DynamicValueForTest(t, prior),
+					PlannedState: planResp.PlannedState,
+					Config:       v1DynamicValueForTest(t, cfg),
+				})
+				if err != nil || len(applyResp.Diagnostics) != 0 || billingWrites != 1 {
+					t.Fatalf("ApplyResourceChange failed: err=%v diags=%v writes=%d", err, applyResp.Diagnostics, billingWrites)
+				}
+				newState, err := applyResp.NewState.Unmarshal(cfg.Type())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var finalAttrs map[string]tftypes.Value
+				if err := newState.As(&finalAttrs); err != nil {
+					t.Fatal(err)
+				}
+				var finalRev string
+				if err := finalAttrs["offering_revision"].As(&finalRev); err != nil || finalRev != tc.wantFinalRev {
+					t.Fatalf("applied offering_revision = %q (%v), want %q", finalRev, err, tc.wantFinalRev)
+				}
+				if tc.wantFinalIsNull {
+					if !finalAttrs["allowance_id"].IsNull() {
+						t.Fatalf("applied allowance_id = %v, want null", finalAttrs["allowance_id"])
+					}
+				} else {
+					var finalAllow string
+					if err := finalAttrs["allowance_id"].As(&finalAllow); err != nil || finalAllow != tc.wantFinalAllow {
+						t.Fatalf("applied allowance_id = %q (%v), want %q", finalAllow, err, tc.wantFinalAllow)
+					}
+				}
+			})
 		}
 	})
 
@@ -844,4 +968,313 @@ func TestV1ModifyPlanFailFastStaticValidationWithUnknownSiblings(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestV1ImportZeroDriftVarsJSONAndCustomDomainHostname(t *testing.T) {
+	ctx := t.Context()
+	const now = "2026-12-04T10:00:00Z"
+
+	t.Run("imported WorkerVersion with jsonencode vars containing &<> and null prior nonce has zero drift", func(t *testing.T) {
+		def := v1FormByURLForTest(t, edgev1.WorkerVersionURL)
+		resSchema := v1SchemaForTest(t, &v1Resource{def: def})
+		specMap := map[string]any{
+			"worker":                map[string]any{"resourceUid": "w-1"},
+			"bundle":                map[string]any{"resourceUid": "b-1"},
+			"handlers":              []any{"fetch"},
+			"vars":                  map[string]any{"url": "https://example.test/?a=1&b=2", "expr": "x < y && y > z", "count": 1},
+			"requiredSensitiveVars": []any{"API_KEY"},
+		}
+		record := hostv1.Resource{
+			UID: "wv-1", Name: "v1", Form: edgev1.WorkerVersionURL, Generation: 1, Phase: "idle",
+			Spec: specMap, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: specMap},
+			Observed: map[string]any{}, Output: map[string]any{}, LastOperation: "op-1", CreatedAt: now,
+		}
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "GET /api/resources/wv-1":
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, record)), nil
+			case "PUT /api/resources/wv-1":
+				return v1HTTPResponse(http.StatusNoContent, ""), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		server := v1ProtoServerForTest(t, client, map[string]tftypes.Value{
+			"endpoint":            tftypes.NewValue(tftypes.String, "https://host.example"),
+			"runtime_input_nonce": tftypes.NewValue(tftypes.String, "AAAAAAAAAAAAAAAAAAAAAA"),
+		})
+
+		priorState := tfsdk.State{Schema: resSchema.Schema, Raw: v1RawResource(t, resSchema, nil)}
+		var diags diag.Diagnostics
+		v1WriteResource(ctx, &priorState, def, record, &diags)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+		// jsonv2.Marshal must not HTML-escape &, <, > so jsonencode() matches byte-for-byte after import.
+		if strings.Contains(priorState.Raw.String(), `\u0026`) || strings.Contains(priorState.Raw.String(), `\u003c`) {
+			t.Fatalf("vars_json HTML-escaped characters in state: %s", priorState.Raw.String())
+		}
+
+		// 1. Exact jsonencode() output after import -> literal zero diff, zero replacement, null nonce preserved!
+		cfgPlan := v1PlanForTest(t, resSchema, "v1")
+		specVal, err := v1StateSpec(ctx, def, specMap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := cfgPlan.SetAttribute(ctx, path.Root("spec"), specVal); d.HasError() {
+			t.Fatal(d)
+		}
+		hclJSON := `{"count":1,"expr":"x < y && y > z","url":"https://example.test/?a=1&b=2"}`
+		if d := cfgPlan.SetAttribute(ctx, path.Root("spec").AtName("vars_json"), v2JSONSemanticStringValue{StringValue: types.StringValue(hclJSON)}); d.HasError() {
+			t.Fatal(d)
+		}
+		var priorAttrs, cfgAttrs map[string]tftypes.Value
+		_ = priorState.Raw.As(&priorAttrs)
+		_ = cfgPlan.Raw.As(&cfgAttrs)
+		proposedAttrs := maps.Clone(priorAttrs)
+		proposedAttrs["spec"] = cfgAttrs["spec"]
+		proposed := tftypes.NewValue(priorState.Raw.Type(), proposedAttrs)
+
+		resp, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
+			TypeName:         def.typeName,
+			PriorState:       v1DynamicValueForTest(t, priorState.Raw),
+			ProposedNewState: v1DynamicValueForTest(t, proposed),
+			Config:           v1DynamicValueForTest(t, cfgPlan.Raw),
+		})
+		if err != nil || len(resp.Diagnostics) != 0 || len(resp.RequiresReplace) != 0 {
+			t.Fatalf("imported WorkerVersion plan failed or replaced: err=%v diags=%v replace=%v", err, resp.Diagnostics, resp.RequiresReplace)
+		}
+		planned, err := resp.PlannedState.Unmarshal(priorState.Raw.Type())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !planned.Equal(priorState.Raw) {
+			t.Fatalf("imported WorkerVersion drifted:\nplanned: %s\nprior:   %s", planned.String(), priorState.Raw.String())
+		}
+
+		// 2. Pretty-printed semantically equivalent JSON: no RequiresReplace, ReadResource preserves authored JSON via StringSemanticEquals!
+		prettyJSON := "{\n  \"count\": 1.0,\n  \"expr\": \"x < y && y > z\",\n  \"url\": \"https://example.test/?a=1&b=2\"\n}"
+		prettyVal := v2JSONSemanticStringValue{StringValue: types.StringValue(prettyJSON)}
+		canonicalVal := v2JSONSemanticStringValue{StringValue: types.StringValue(hclJSON)}
+		if eq, eqDiags := prettyVal.StringSemanticEquals(ctx, canonicalVal); eqDiags.HasError() || !eq {
+			t.Fatalf("vars_json semantic equality failed: eq=%t diags=%v", eq, eqDiags)
+		}
+		if d := cfgPlan.SetAttribute(ctx, path.Root("spec").AtName("vars_json"), prettyVal); d.HasError() {
+			t.Fatal(d)
+		}
+		_ = cfgPlan.Raw.As(&cfgAttrs)
+		proposedPretty := maps.Clone(priorAttrs)
+		proposedPretty["spec"] = cfgAttrs["spec"]
+		prettyPlanResp, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
+			TypeName:         def.typeName,
+			PriorState:       v1DynamicValueForTest(t, priorState.Raw),
+			ProposedNewState: v1DynamicValueForTest(t, tftypes.NewValue(priorState.Raw.Type(), proposedPretty)),
+			Config:           v1DynamicValueForTest(t, cfgPlan.Raw),
+		})
+		if err != nil || len(prettyPlanResp.Diagnostics) != 0 || len(prettyPlanResp.RequiresReplace) != 0 {
+			t.Fatalf("pretty vars_json should not force replacement: err=%v diags=%v replace=%v", err, prettyPlanResp.Diagnostics, prettyPlanResp.RequiresReplace)
+		}
+		// Refreshing state that already holds pretty JSON preserves the pretty spelling via SchemaSemanticEquality.
+		prettyState := priorState
+		if d := prettyState.SetAttribute(ctx, path.Root("spec").AtName("vars_json"), prettyVal); d.HasError() {
+			t.Fatal(d)
+		}
+		readResp, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
+			TypeName:     def.typeName,
+			CurrentState: v1DynamicValueForTest(t, prettyState.Raw),
+		})
+		if err != nil || len(readResp.Diagnostics) != 0 {
+			t.Fatalf("ReadResource on pretty vars_json failed: err=%v diags=%v", err, readResp.Diagnostics)
+		}
+		refreshed, err := readResp.NewState.Unmarshal(priorState.Raw.Type())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !refreshed.Equal(prettyState.Raw) {
+			t.Fatalf("ReadResource failed to preserve semantically equal pretty vars_json:\ngot:  %s\nwant: %s", refreshed.String(), prettyState.Raw.String())
+		}
+	})
+
+	t.Run("WorkerCustomDomain hostname uses semantic equality with no replacement and zero drift on refresh", func(t *testing.T) {
+		def := v1FormByURLForTest(t, edgev1.WorkerCustomDomainURL)
+		resSchema := v1SchemaForTest(t, &v1Resource{def: def})
+		specMap := map[string]any{"worker": map[string]any{"resourceUid": "w-1"}, "hostname": "api.example.com"}
+		record := hostv1.Resource{
+			UID: "cd-1", Name: "api-domain", Form: edgev1.WorkerCustomDomainURL, Generation: 1, Phase: "idle",
+			Spec: specMap, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: specMap},
+			Observed: map[string]any{}, Output: map[string]any{"hostname": "api.example.com", "url": "https://api.example.com/"},
+			LastOperation: "op-1", CreatedAt: now,
+		}
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "GET /api/resources/cd-1":
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, record)), nil
+			case "PUT /api/resources/cd-1":
+				return v1HTTPResponse(http.StatusNoContent, ""), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		server := v1ProtoServerForTest(t, client, map[string]tftypes.Value{
+			"endpoint": tftypes.NewValue(tftypes.String, "https://host.example"),
+		})
+
+		upperHost := v1HostnameSemanticStringValue{StringValue: types.StringValue("API.EXAMPLE.COM.")}
+		lowerHost := v1HostnameSemanticStringValue{StringValue: types.StringValue("api.example.com")}
+		otherHost := v1HostnameSemanticStringValue{StringValue: types.StringValue("other.example.com")}
+		if eq, eqDiags := upperHost.StringSemanticEquals(ctx, lowerHost); eqDiags.HasError() || !eq {
+			t.Fatalf("hostname semantic equality failed for equivalent spelling: eq=%t diags=%v", eq, eqDiags)
+		}
+		if eq, eqDiags := upperHost.StringSemanticEquals(ctx, otherHost); eqDiags.HasError() || eq {
+			t.Fatalf("hostname semantic equality falsely matched different host: eq=%t diags=%v", eq, eqDiags)
+		}
+
+		priorState := tfsdk.State{Schema: resSchema.Schema, Raw: v1RawResource(t, resSchema, nil)}
+		var diags diag.Diagnostics
+		v1WriteResource(ctx, &priorState, def, record, &diags)
+		if diags.HasError() {
+			t.Fatal(diags)
+		}
+
+		cfgPlan := v1PlanForTest(t, resSchema, "api-domain")
+		specVal, err := v1StateSpec(ctx, def, specMap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := cfgPlan.SetAttribute(ctx, path.Root("spec"), specVal); d.HasError() {
+			t.Fatal(d)
+		}
+		if d := cfgPlan.SetAttribute(ctx, path.Root("spec").AtName("hostname"), upperHost); d.HasError() {
+			t.Fatal(d)
+		}
+		var priorAttrs, cfgAttrs map[string]tftypes.Value
+		_ = priorState.Raw.As(&priorAttrs)
+		_ = cfgPlan.Raw.As(&cfgAttrs)
+		proposedAttrs := maps.Clone(priorAttrs)
+		proposedAttrs["spec"] = cfgAttrs["spec"]
+		proposed := tftypes.NewValue(priorState.Raw.Type(), proposedAttrs)
+
+		// Plan after import must NOT force replacement.
+		planResp, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
+			TypeName:         def.typeName,
+			PriorState:       v1DynamicValueForTest(t, priorState.Raw),
+			ProposedNewState: v1DynamicValueForTest(t, proposed),
+			Config:           v1DynamicValueForTest(t, cfgPlan.Raw),
+		})
+		if err != nil || len(planResp.Diagnostics) != 0 || len(planResp.RequiresReplace) != 0 {
+			t.Fatalf("WorkerCustomDomain equivalent hostname planned replacement or error: err=%v diags=%v replace=%v", err, planResp.Diagnostics, planResp.RequiresReplace)
+		}
+
+		// Apply (204 no-op) adopts authored spelling cleanly via SchemaSemanticEquality, then Read + Plan have zero drift!
+		applyResp, err := server.ApplyResourceChange(ctx, &tfprotov6.ApplyResourceChangeRequest{
+			TypeName:     def.typeName,
+			PriorState:   v1DynamicValueForTest(t, priorState.Raw),
+			PlannedState: planResp.PlannedState,
+			Config:       v1DynamicValueForTest(t, cfgPlan.Raw),
+		})
+		if err != nil || len(applyResp.Diagnostics) != 0 {
+			t.Fatalf("ApplyResourceChange failed: err=%v diags=%v", err, applyResp.Diagnostics)
+		}
+		readResp, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
+			TypeName:     def.typeName,
+			CurrentState: applyResp.NewState,
+		})
+		if err != nil || len(readResp.Diagnostics) != 0 {
+			t.Fatalf("ReadResource after apply failed: err=%v diags=%v", err, readResp.Diagnostics)
+		}
+		afterApply, err := applyResp.NewState.Unmarshal(priorState.Raw.Type())
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterRead, err := readResp.NewState.Unmarshal(priorState.Raw.Type())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !afterRead.Equal(afterApply) {
+			t.Fatalf("ReadResource drifted from authored hostname:\nafterRead:  %s\nafterApply: %s", afterRead.String(), afterApply.String())
+		}
+	})
+}
+
+func TestV1FormSupportCacheDeduplicatesHTTPRequests(t *testing.T) {
+	var formCalls atomic.Int32
+	client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case hostv1.DiscoveryPath:
+			return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+		case "/api/forms":
+			formCalls.Add(1)
+			return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"form":%q,"update":true,"privateInputs":false,"interfaces":[]}],"nextCursor":null}`, edgev1.ModuleWorkerURL)), nil
+		default:
+			t.Errorf("unexpected request %s %s", req.Method, req.URL)
+			return v1HTTPResponse(http.StatusInternalServerError, `{}`), nil
+		}
+	})}
+	data := v1ConfiguredDataForTest(t, client)
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 16 {
+		wg.Go(func() {
+			s, err := data.getFormSupport(t.Context(), edgev1.ModuleWorkerURL)
+			if err != nil || s.Form != edgev1.ModuleWorkerURL {
+				errs <- fmt.Errorf("getFormSupport: %+v, %v", s, err)
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := formCalls.Load(); got != 1 {
+		t.Fatalf("GET /api/forms calls = %d, want 1", got)
+	}
+}
+
+func TestV1ConfigureAllowsUnknownRuntimeInputElementsDuringPlan(t *testing.T) {
+	client := &http.Client{Transport: v1RoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+	})}
+	p := NewV1WithHTTPClient("test", client)()
+	server := providerserver.NewProtocol6(p)()
+	providerSchema := v1ProviderSchemaForTest(t, p)
+
+	resp, err := server.ConfigureProvider(t.Context(), &tfprotov6.ConfigureProviderRequest{
+		Config: v1DynamicValueForTest(t, v1ProviderRawConfig(t, providerSchema.Schema, map[string]tftypes.Value{
+			"endpoint":            tftypes.NewValue(tftypes.String, "https://host.example"),
+			"runtime_input_nonce": tftypes.NewValue(tftypes.String, "AAAAAAAAAAAAAAAAAAAAAA"),
+			"runtime_inputs": tftypes.NewValue(
+				tftypes.Map{ElementType: tftypes.String},
+				map[string]tftypes.Value{
+					"KNOWN_KEY":   tftypes.NewValue(tftypes.String, "value"),
+					"UNKNOWN_KEY": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+				},
+			),
+		})),
+	})
+	if err != nil || len(resp.Diagnostics) != 0 {
+		t.Fatalf("ConfigureProvider failed with unknown runtime_inputs element: err=%v diags=%v", err, resp.Diagnostics)
+	}
+
+	// Missing nonce with an unknown element still fails fast on runtime_input_nonce!
+	badResp, err := server.ConfigureProvider(t.Context(), &tfprotov6.ConfigureProviderRequest{
+		Config: v1DynamicValueForTest(t, v1ProviderRawConfig(t, providerSchema.Schema, map[string]tftypes.Value{
+			"endpoint": tftypes.NewValue(tftypes.String, "https://host.example"),
+			"runtime_inputs": tftypes.NewValue(
+				tftypes.Map{ElementType: tftypes.String},
+				map[string]tftypes.Value{
+					"UNKNOWN_KEY": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+				},
+			),
+		})),
+	})
+	if err != nil || len(badResp.Diagnostics) == 0 || !badResp.Diagnostics[0].Attribute.Equal(tftypes.NewAttributePath().WithAttributeName("runtime_input_nonce")) {
+		t.Fatalf("missing nonce with unknown runtime_inputs element: err=%v diags=%v", err, badResp.Diagnostics)
+	}
 }

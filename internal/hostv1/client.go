@@ -13,12 +13,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tako0614/terraform-provider-takoform/internal/jsonv2"
 )
 
-const maxResponseBytes = 8 << 20
+const (
+	maxResponseBytes      = 8 << 20
+	defaultMaxRetryAfter  = 30 * time.Second
+	defaultInitialBackoff = 50 * time.Millisecond
+)
 
 var (
 	ErrDiscoveryRequired     = errors.New("takoform v1: successful discovery is required")
@@ -79,8 +84,6 @@ func (c *Client) DiscoverAtRoot(ctx context.Context, expectedRoot string) (Disco
 }
 
 func (c *Client) discover(ctx context.Context, expectedRoot string) (Discovery, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Discovery{}, err
 	}
@@ -89,7 +92,7 @@ func (c *Client) discover(ctx context.Context, expectedRoot string) (Discovery, 
 	if err != nil {
 		return Discovery{}, err
 	}
-	r, err := c.do(ctx, request{method: http.MethodGet}, origin.Scheme+"://"+origin.Host+DiscoveryPath)
+	r, err := c.doWithRetry(ctx, request{method: http.MethodGet, access: public}, origin.Scheme+"://"+origin.Host+DiscoveryPath, false)
 	if err != nil {
 		return Discovery{}, err
 	}
@@ -125,7 +128,9 @@ func (c *Client) discover(ctx context.Context, expectedRoot string) (Discovery, 
 		maxPageSize: d.Limits.MaxPageSize, publicForms: d.PublicForms,
 		publicOfferings: d.Settlement != nil && d.Settlement.PublicOfferings,
 	}
+	c.mu.Lock()
 	c.discovery = validated
+	c.mu.Unlock()
 	return d, nil
 }
 
@@ -192,12 +197,7 @@ func (c *Client) api(ctx context.Context, req request, out any, statuses ...int)
 	}
 	isPublic := req.access == public || req.access == formsCatalog && host.publicForms ||
 		req.access == offeringsCatalog && host.publicOfferings
-	if !isPublic && host.bearer && c.token != "" {
-		if !bearerPattern.MatchString(c.token) {
-			return response{}, errors.New("takoform v1: invalid Bearer token")
-		}
-		req.bearer = c.token
-	}
+	needAuth := !isPublic && host.bearer
 	if req.input != nil {
 		var err error
 		req.body, err = jsonv2.Marshal(req.input)
@@ -219,7 +219,7 @@ func (c *Client) api(ctx context.Context, req request, out any, statuses ...int)
 		target += "?" + query
 	}
 
-	r, err := c.do(ctx, req, target)
+	r, err := c.doWithRetry(ctx, req, target, needAuth)
 	if err != nil {
 		return response{}, err
 	}
@@ -235,6 +235,88 @@ func (c *Client) api(ctx context.Context, req request, out any, statuses ...int)
 		}
 	}
 	return r, nil
+}
+
+func (c *Client) resolveBearerToken() (string, error) {
+	token := c.token
+	if c.options.TokenSource != nil {
+		var err error
+		token, err = c.options.TokenSource()
+		if err != nil {
+			return "", fmt.Errorf("takoform v1: bearer token source failed: %w", err)
+		}
+	}
+	if token != "" && !bearerPattern.MatchString(token) {
+		return "", errors.New("takoform v1: invalid Bearer token")
+	}
+	return token, nil
+}
+
+func (c *Client) shouldRetry(req request, status, attempt int) bool {
+	if c.options.MaxRetries <= 0 || attempt >= c.options.MaxRetries {
+		return false
+	}
+	if !req.mutation {
+		return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+	}
+	return status == http.StatusTooManyRequests && req.key != ""
+}
+
+func (c *Client) retryDelay(problem *ProblemError, attempt int) (time.Duration, bool) {
+	if problem == nil {
+		return 0, false
+	}
+	maxDelay := c.options.MaxRetryAfter
+	if maxDelay <= 0 {
+		maxDelay = defaultMaxRetryAfter
+	}
+	if problem.HasRetryAfter {
+		if problem.RetryAfter > maxDelay {
+			return 0, false
+		}
+		return problem.RetryAfter, true
+	}
+	delay := defaultInitialBackoff << min(attempt, 6)
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	return delay, true
+}
+
+func (c *Client) doWithRetry(ctx context.Context, req request, target string, needAuth bool) (response, error) {
+	for attempt := 0; ; attempt++ {
+		if needAuth {
+			token, err := c.resolveBearerToken()
+			if err != nil {
+				return response{}, err
+			}
+			req.bearer = token
+		} else {
+			req.bearer = ""
+		}
+		r, err := c.do(ctx, req, target)
+		if err != nil {
+			return response{}, err
+		}
+		if !c.shouldRetry(req, r.status, attempt) {
+			return r, nil
+		}
+		delay, ok := c.retryDelay(r.problem(), attempt)
+		if !ok {
+			return r, nil
+		}
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return response{}, ctx.Err()
+			case <-timer.C:
+			}
+		} else if err := ctx.Err(); err != nil {
+			return response{}, err
+		}
+	}
 }
 
 func (c *Client) do(ctx context.Context, req request, target string) (response, error) {
@@ -272,21 +354,21 @@ func (c *Client) do(ctx context.Context, req request, target string) (response, 
 		if ctx.Err() != nil {
 			return response{}, ctx.Err()
 		}
-		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: HTTP request failed: %w", err))
+		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: HTTP request failed: %w", err), true)
 	}
 	defer res.Body.Close()
 	if res.ContentLength > maxResponseBytes {
-		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"))
+		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"), false)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
 			return response{}, ctx.Err()
 		}
-		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: failed to read response: %w", err))
+		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: failed to read response: %w", err), true)
 	}
 	if len(data) > maxResponseBytes {
-		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"))
+		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"), false)
 	}
 	return response{status: res.StatusCode, header: res.Header, body: data, target: r.URL}, nil
 }

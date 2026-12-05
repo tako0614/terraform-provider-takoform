@@ -273,7 +273,7 @@ func validatePartialContainerSpec(spec map[string]any) error {
 	if !isUnknown(spec["image"]) {
 		image, err := stringValue(spec["image"], 1, 512, "image")
 		if err != nil || !validContainerImage(image) {
-			return errors.New("image must be a digest-pinned OCI reference with an explicit public registry")
+			return errors.New("image must be a digest-pinned OCI reference with an explicit registry")
 		}
 	}
 	if !isUnknown(spec["httpPort"]) {
