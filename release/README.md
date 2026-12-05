@@ -3,22 +3,21 @@
 ## Provider 5 source candidate (not published)
 
 `release/version.json` selects stable **5.0.0** for the owning Provider release
-entrypoint. It is a breaking, v2-only source candidate targeting Host API
-`forms.takoform.com/v2`; `publicationStatus: candidate-only` does not assert a
-signed tag, GitHub Release, Registry entry, or installability. The byte-identical
-descriptor mirror is `release/candidates/provider-v5.0.0.json`. The separate
-`provider-v5.0.0-form-identities.json` pins the eighteen exact published Edge
-Form URLs and their Terraform resource names, derived from the registered v2
-source. It records the `takoform-forms` publisher commit
-`226518b42f6413e7c42dc291c2c9c147b6f96017`; URL identity is not a v1
-FormRef/package-digest identity. The API source checkpoint is
-`ba0bf1c4c7f1f89f7ebc4b7082a169760c904d54` in the owning `takoform`
-repository. Source selection alone does not prove Host support or public
-artifact retention.
+entrypoint. It is a breaking, Takoform v1 (`takoform.com/v1`) source candidate
+targeting all 18 exact Edge Forms `1.0.0`; `publicationStatus: candidate-only`
+does not assert a signed tag, GitHub Release, Registry entry, or installability.
+The byte-identical descriptor mirror is `release/candidates/provider-v5.0.0.json`.
+The separate `provider-v5.0.0-form-identities.json` pins the eighteen exact
+published Edge Form `1.0.0` URLs and their Terraform resource names, derived
+from the registered v1 source (`internal/edgev1/catalog.go` and
+`internal/provider/v1_schema.go`). It records the `takoform-forms` publisher
+commit `a56be68572733893d16be304cf9ca682620f22c1`; URL identity is separate
+from legacy v4 FormRef/package-digest identity. Source selection alone does not
+prove Host support or public artifact retention.
 
-Existing Provider 4.1.0 state is not upgraded or translated. A fresh v5 caller
-must explicitly initialize and retain its private v2 intent store and supply
-the required Host root/scope. See [the v2 source contract](../docs/provider-host-api-v2-source.md).
+Existing Provider 4.1.0 state is not upgraded or translated. A fresh Provider 5
+caller configures a compatible `takoform.com/v1` Host endpoint and credential
+(and optional Settlement Allowance). See [the Provider reference](../docs/index.md).
 The established `bun run deploy -- takoform-provider-release` path retains
 exact-commit checks, signed-tag and immutable-asset no-overwrite fences,
 Registry absence check, and post-publication readback; its prepare/tag/publish

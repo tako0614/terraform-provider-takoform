@@ -6,23 +6,25 @@ package digests, and Host API versions have their own owners and histories.
 
 ## Current implementation and published release
 
-| Provider | Status in this repository | Host API | Mappings | Reference |
+| Provider | Status in this repository | Protocol | Mappings | Reference |
 | --- | --- | --- | --- | --- |
-| **5.0.0** | Current default source target / candidate; Registry publication unproven | `forms.takoform.com/v2` | 18 exact Edge Form URLs | [Provider 5](/docs/provider-host-api-v2-source.html) |
-| **4.1.0** | Registry-published deprecated legacy | `forms.takoform.com/v1` | 17 Edge Forms | [Legacy getting started](/docs/getting-started.html) |
+| **5.0.0** | Current default source target / candidate; Registry publication unproven | `takoform.com/v1` | 18 exact Edge Forms `1.0.0` | [Provider reference](/docs/reference.html) |
+| **4.1.0** | Registry-published deprecated legacy | `forms.takoform.com/v1` | 17 legacy Edge Forms | [v3 to v4 migration](/release/migrations/v3-to-v4.html) |
 
 The [Provider release identity ledger](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/provider-release-identities.json)
 records the signed tag, immutable GitHub Release, and Registry readback for
 4.1.0. The [5.0.0 descriptor](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/candidates/provider-v5.0.0.json)
 selects the current default source target; it is not evidence of Registry
-publication. Host API v1 and Provider 4.1.0 are deprecated, and the default
-Provider 5 entrypoint does not support v1. Provider release and Host API
-support are independent. Check the [live Registry listing](https://registry.terraform.io/providers/tako0614/takoform/latest)
+publication. Legacy `forms.takoform.com/v1` and Provider 4.1.0 are deprecated,
+and the default Provider 5 entrypoint does not support `forms.takoform.com/v1`.
+Provider release and Host API support are independent. Check the
+[live Registry listing](https://registry.terraform.io/providers/tako0614/takoform/latest)
 and exact-version readback before changing a consumer pin.
 
 **Provider 4 state is not automatically translated to Provider 5.** Existing
 v4 workspaces require a separately planned and verified migration. The default
-source-built plugin speaks v2; it does not fall back to v1 on a v2 failure.
+source-built plugin speaks `takoform.com/v1`; it does not fall back to legacy
+`forms.takoform.com/v1`.
 
 ## Deprecated Provider 4 identity model
 
@@ -33,12 +35,15 @@ Its resource state records the exact four-field FormRef: group, kind,
 package bytes. The [Embedded Edge candidate snapshot](/forms/candidates/edge.forms.takoform.com/candidate-set.json)
 retains `publicationStatus: unpublished` and is not publication evidence.
 The linked Core v1.0.1 source is a historical compatibility checkpoint for
-this v1 reference; it does not describe the current default Provider or Host
-API lane.
+this legacy reference; it does not describe the current default Provider or
+Takoform v1 (`takoform.com/v1`) protocol.
 
-Provider 5 instead records one exact publisher Form URL in `form_url` and uses
-its own schema and private intent-store contract. Its eighteen mappings and
-exact definition versions are listed in the Provider 5 reference.
+Provider 5 instead targets **Takoform v1** (`takoform.com/v1`) and maps all 18
+exact published Edge Form `1.0.0` URLs from
+[`takoform-forms` commit `a56be68572733893d16be304cf9ca682620f22c1`](https://github.com/tako0614/takoform-forms/commit/a56be68572733893d16be304cf9ca682620f22c1),
+with Resource UID identity (`id`), optimistic generation fencing, Settlement,
+and apply-time `privateInputs`. All 18 resource pages are listed in the
+[Provider reference](/docs/reference.html).
 
 ## Published compatibility history
 

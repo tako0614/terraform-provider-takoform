@@ -5,11 +5,11 @@ description: "Provider terms for published v4 references and source-v5 evaluatio
 
 # Glossary
 
-These summaries primarily describe the published Provider 4 / Host API v1
-references, whose exact compatibility source is
+These summaries primarily describe the published Provider 4 / legacy
+`forms.takoform.com/v1` references, whose exact compatibility source is
 [Core v1.0.1](https://github.com/tako0614/takoform/tree/v1.0.1/spec).
-For Provider 5 / Host API v2, use the
-[consumer reference](/docs/provider-host-api-v2-source.html). Current neutral
+For Provider 5 / Takoform v1 (`takoform.com/v1`), use the
+[Provider reference](/docs/reference.html). Current neutral
 API documentation belongs to the [Host API owner](https://takoform.com/en/host-api/).
 
 | Term | Meaning |
@@ -48,14 +48,14 @@ API documentation belongs to the [Host API owner](https://takoform.com/en/host-a
 | **Checkpoint** | A cumulative, hash-chained revocation checkpoint carrying every statement from sequence 1 through the current sequence. |
 | **Drift** | A lifecycle outcome derived from validated observed evidence; it is not a separate host operation. |
 
-## Provider 5 terms
+## Provider 5 terms (Takoform v1)
 
 | Term | Meaning |
 | --- | --- |
-| **Exact Form URL** | The immutable publisher URL selected by each v5 resource, recorded in `form_url` state. Resource names remain Provider mapping metadata. |
-| **Host API root** | The exact advertised v2 API root, configured as `host_api_root`. It is also part of the private intent-store binding. |
-| **Private intent store** | Durable Provider-side custody for mutation intent and accepted Operations. Configure exactly one initialized local `store_path` or Runner-granted `intent_store_slot`; it is separate from Terraform state. |
-| **store_id** | A fixed caller-scope label for private-store custody, not authentication or proof of the Host principal. |
+| **Exact Form URL** | The immutable publisher Edge Form `1.0.0` URL mapped by each Provider 5 resource (`https://edge.forms.takoform.com/forms/<Kind>/1.0.0/`). Resource names remain Provider mapping metadata. |
+| **Host API root** | The exact `baseUrl` advertised at `/.well-known/takoform` (`api: "takoform.com/v1"`), optionally pinned via `host_api_root`. |
+| **Settlement** | Optional Host-advertised commercial billing (`offering_id`, `offering_revision`, `allowance_id`, and provider `settlement_allowance_id`). |
+| **Private inputs (`privateInputs`)** | Apply-time secret values supplied via provider `runtime_input_nonce` + `runtime_inputs` for declared `spec.required_sensitive_vars`; never stored in Terraform/OpenTofu state. |
 
-The default source-built plugin uses these v2 contracts. The v4 glossary
-entries above do not imply a v4-to-v5 state upgrade or Host support.
+The default source-built plugin uses these `takoform.com/v1` contracts. The legacy
+v4 glossary entries above do not imply a v4-to-v5 state upgrade or Host support.

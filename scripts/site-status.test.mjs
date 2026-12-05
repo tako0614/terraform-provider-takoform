@@ -46,7 +46,7 @@ describe("published Provider documentation wording", () => {
     const candidate = validateProvider5Candidate(repositoryRoot);
     const source = [
       "## Provider 5.0.0",
-      "Provider 5.0.0 uses forms.takoform.com/v2.",
+      "Provider 5.0.0 uses takoform.com/v1.",
       `Exact Form URL: ${candidate.forms[0].formURL}`,
       "Provider 4 state is not automatically translated to Provider 5.",
       'version = "~> 5.0"',
@@ -64,7 +64,7 @@ describe("published Provider documentation wording", () => {
     expect(provider5TagDocIssues(source.replace("Provider 5.0.0 uses", "The unpublished Provider 5.0.0 candidate uses"), descriptor, candidate))
       .toContain("release target 5.0.0 has stale unpublished provider status");
     for (const omitted of [
-      "forms.takoform.com/v2",
+      "takoform.com/v1",
       candidate.forms[0].formURL,
       'version = "~> 5.0"',
       `resource "${candidate.forms[0].resourceType}" "example" {}`,
@@ -280,8 +280,8 @@ describe("the committed status document", () => {
       "utf8",
     );
     expect(config).toContain("https://takoform.com/en/host-api/");
-    expect(config).toContain("Provider 4.1.0 · 17 resources");
-    expect(config).toContain("/docs/provider-host-api-v2-source.html");
+    expect(config).toContain("Provider 5 · Takoform v1 · 18 resources");
+    expect(config).toContain("/docs/resources/container.html");
     expect(config).toContain("v3 to v4 publisher-set migration");
     expect(config).not.toContain("Specification 1.0 candidate / Host API v1");
     expect(config).not.toContain("Specification 1.1 candidate");
@@ -341,8 +341,8 @@ describe("the committed status document", () => {
       const page = readFileSync(path.join(repositoryRoot, relativePath), "utf8");
       expect(page).toContain("**4.1.0**");
       expect(page).toContain("forms.takoform.com/v1");
-      expect(page).toContain("forms.takoform.com/v2");
-      expect(page).toContain("/docs/provider-host-api-v2-source.html");
+      expect(page).toContain("takoform.com/v1");
+      expect(page).toContain("/docs/reference.html");
       expect(page).not.toContain("Specification 1.1 candidate / Host API v1");
     }
 
@@ -542,7 +542,7 @@ describe("Provider target and Registry publication derivation", () => {
       const pathToCandidate = "release/candidates/provider-v5.0.0-form-identities.json";
       const candidate = read(root, pathToCandidate);
       const queue = candidate.forms.find((form) => form.resourceType === "takoform_at_least_once_queue");
-      queue.formURL = queue.formURL.replace("0.2.0/", "0.2.1/");
+      queue.formURL = queue.formURL.replace("1.0.0/", "1.0.1/");
       write(root, pathToCandidate, candidate);
       return deriveSiteStatusFacts(root);
     })).toThrow(/exact 18-URL Provider 5\.0\.0 candidate contract/u);

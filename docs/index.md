@@ -6,24 +6,43 @@ description: |-
 
 # Takoform Provider
 
-The Takoform provider (`registry.terraform.io/tako0614/takoform`) manages typed
-OpenTofu and Terraform resources against any compatible **Takoform v1**
-(`takoform.com/v1`) Host. It exposes all **18 Edge Forms `1.0.0`** using
-Terraform Plugin Protocol v6.
+The Takoform provider (`registry.terraform.io/tako0614/takoform`) maps typed
+OpenTofu and Terraform resources to exact Form contracts served by a compatible
+Host. The Host runs the service, owns runtime placement, credentials, and
+billing execution; the provider manages typed HCL schemas, validation,
+generation-fenced updates, import by exact Resource UID, and state.
 
-The Host owns runtime placement, backend provisioning, credentials, and
-billing execution; the provider owns typed HCL schemas, client-side validation,
-plan semantics, generation-fenced updates, import by exact Resource UID, and
-state management.
+| Use | Provider | Protocol | Reference |
+| --- | --- | --- | --- |
+| Current Takoform v1 target | **5.0.0** | `takoform.com/v1` | [Getting started](getting-started.md) · [日本語](ja/getting-started.md) |
+| Legacy Registry release | **4.1.0** published | `forms.takoform.com/v1` | [Versions and compatibility](../website/docs/versions.md) |
 
-## Quickstart
+## Provider 5.0.0 (Takoform v1)
+
+Provider 5.0.0 targets **Takoform v1** (`takoform.com/v1`) over HTTP/JSON using
+Terraform Plugin Protocol v6 and maps all **18 exact Edge Forms `1.0.0`** — for
+example
+[ModuleWorker 1.0.0](https://edge.forms.takoform.com/forms/ModuleWorker/1.0.0/)
+— from `github.com/tako0614/takoform-forms`. Provider SemVer, Form definitions,
+and Host support are independent.
+
+Registry availability is determined by the live listing and exact-version
+readback, not this reference. Availability is verified, not declared by this
+immutable documentation. Check both before changing a consumer pin.
+**Provider 4 state is not automatically translated to Provider 5.** Keep
+existing Provider 4 workspaces on Provider 4 unless an operator plans and
+verifies a separate migration.
+
+Always use the fully-qualified source address
+`registry.terraform.io/tako0614/takoform` so both OpenTofu and Terraform
+resolve the exact Registry namespace:
 
 ```hcl
 terraform {
   required_providers {
     takoform = {
       source  = "registry.terraform.io/tako0614/takoform"
-      version = "~> 1.0"
+      version = "~> 5.0"
     }
   }
 }
@@ -55,9 +74,14 @@ tofu plan
 tofu apply
 ```
 
-Always use the fully-qualified source address
-`registry.terraform.io/tako0614/takoform` so both OpenTofu and Terraform
-resolve the exact Registry namespace.
+Source-tag verification is separate from Registry installation; when the
+`v5.0.0` tag resolves to the intended reviewed source, the exact checkout is:
+
+```sh
+git clone https://github.com/tako0614/terraform-provider-takoform.git
+cd terraform-provider-takoform
+git checkout --detach v5.0.0
+```
 
 ## Authentication & Direct Login
 
@@ -217,13 +241,13 @@ resource "takoform_container" "api" {
 }
 ```
 
-## Edge Forms `1.0.0` Resource Reference (18 Resources)
+## Resource reference
 
-All 18 resources share common lifecycle attributes (`name`, `client_reference`,
-`offering_id`, `offering_revision`, `allowance_id`, `force_update`) and
-read-only Host status attributes (`id`, `generation`, `confirmed_generation`,
-`phase`, `observed_json`, `output_json`, `last_operation`, `last_error_code`,
-`last_error_message`).
+All 18 Edge Forms `1.0.0` resources share common lifecycle attributes (`name`,
+`client_reference`, `offering_id`, `offering_revision`, `allowance_id`,
+`force_update`) and read-only Host status attributes (`id`, `generation`,
+`confirmed_generation`, `phase`, `observed_json`, `output_json`,
+`last_operation`, `last_error_code`, `last_error_message`).
 
 | Resource | Exact Form URL | Update Behavior |
 | --- | --- | --- |
@@ -259,10 +283,37 @@ verifies that its `form` URL matches the Terraform resource type, and adopts
 public attributes and billing metadata into state. Secret values are never
 returned by the Host or written to state on import.
 
-## Native Composition with Other Providers
+## Historical published Provider 4.1.0 (`forms.takoform.com/v1`)
 
-AWS, Cloudflare, Kubernetes, PostgreSQL, Random, and other providers are
-ordinary peers alongside Takoform. Declare each provider in
-`required_providers` and wire outputs through the native OpenTofu/Terraform
-dependency graph. See also [Getting Started](getting-started.md)
-([日本語](ja/getting-started.md)).
+Provider `4.1.0` is recorded as Registry-published legacy history in the
+[Provider release identity ledger](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/provider-release-identities.json)
+for the 17 legacy `forms.takoform.com/v1` Edge FormRefs. Existing Provider 4
+workspaces remain pinned to `4.1.0` (`version = "= 4.1.0"`); the default
+Provider 5 entrypoint does not speak legacy `forms.takoform.com/v1`.
+
+## Verify the release
+
+```console
+curl -fsS https://registry.terraform.io/v1/providers/tako0614/takoform/versions
+git clone https://github.com/tako0614/terraform-provider-takoform.git
+cd terraform-provider-takoform
+git checkout --detach v4.1.0
+```
+
+Availability is verified, not declared by this immutable documentation.
+A source tag, documentation page, or local build alone is not
+Registry publication or installation evidence.
+
+Version and migration history are kept in
+[Versions and compatibility](../website/docs/versions.md), the
+[v2-to-v3 guide](../release/migrations/v2-to-v3.md), and the
+[publisher-set v3-to-v4 guide](../release/migrations/v3-to-v4.md).
+
+## Native composition with other providers
+
+AWS, Cloudflare, Kubernetes, PostgreSQL, Random, and other providers are peers,
+not Takoform implementation details. A module declares any number of provider
+sources in `required_providers` and connects their resources through the native
+OpenTofu/Terraform graph. See the
+[composition example](../examples/native-provider-composition/main.tf) and
+[Getting Started](getting-started.md) ([日本語](ja/getting-started.md)).

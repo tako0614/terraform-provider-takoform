@@ -130,36 +130,25 @@ const edgeResourceItems = [
   { text: "Queue consumer", link: "/docs/resources/queue_consumer.html" },
   { text: "Durable workflow", link: "/docs/resources/durable_workflow.html" },
   { text: "Actor namespace", link: "/docs/resources/actor_namespace.html" },
+  { text: "Container", link: "/docs/resources/container.html" },
 ];
 
 const englishSidebar = {
   "/docs/": [
     {
-      text: "Provider 5 · Host API v2",
+      text: "Provider 5 · Takoform v1 · 18 resources",
       items: [
         { text: "Overview", link: "/docs/" },
-        { text: "Consumer reference (18 resources)", link: "/docs/provider-host-api-v2-source.html" },
+        { text: "Getting started", link: "/docs/getting-started.html" },
+        { text: "Provider reference (18 resources)", link: "/docs/reference.html" },
         { text: "Versions & compatibility", link: "/docs/versions.html" },
-        { text: "Reference", link: "/docs/reference.html" },
         { text: "Glossary", link: "/docs/glossary.html" },
       ],
     },
     {
-      text: "Deprecated v1 · Provider 4.1.0 · 17 resources",
-      collapsed: true,
-      items: [
-        { text: "Retained v1 guide", link: "/docs/getting-started.html" },
-        ...edgeResourceItems,
-      ],
-    },
-    {
-      text: "Provider 5 implementation notes",
-      collapsed: true,
-      items: [
-        { text: "Intent journal", link: "/docs/host-v2-intent-journal.html" },
-        { text: "Private snapshot backend", link: "/docs/provider-private-snapshot-backend.html" },
-        { text: "Private inputs", link: "/docs/private-input-source-v2.html" },
-      ],
+      text: "Edge Forms 1.0.0 · 18 resources",
+      collapsed: false,
+      items: edgeResourceItems,
     },
     {
       text: "Withdrawn epochs / Migration",
@@ -201,10 +190,11 @@ const englishSidebar = {
 const japaneseSidebar = {
   "/ja/docs/": [
     {
-      text: "Provider 5 · Host API v2",
+      text: "Provider 5 · Takoform v1 · 18 resources",
       items: [
         { text: "概要", link: "/ja/docs/" },
-        { text: "Provider 5 利用資料 (英語)", link: "/docs/provider-host-api-v2-source.html" },
+        { text: "入門ガイド", link: "/ja/docs/getting-started.html" },
+        { text: "Provider reference (英語)", link: "/docs/reference.html" },
         {
           text: "バージョンと互換性",
           link: "/ja/docs/versions.html",
@@ -213,12 +203,9 @@ const japaneseSidebar = {
       ],
     },
     {
-      text: "非推奨 v1 · Provider 4.1.0 · 17 resources",
-      collapsed: true,
-      items: [
-        { text: "保持 v1 入門ガイド", link: "/ja/docs/getting-started.html" },
-        ...edgeResourceItems,
-      ],
+      text: "Edge Forms 1.0.0 · 18 resources",
+      collapsed: false,
+      items: edgeResourceItems,
     },
     {
       text: "Withdrawn epochs / Migration",

@@ -6,22 +6,22 @@ package digest、Host API の版はそれぞれ独立した owner と履歴を�
 
 ## 現行の実装と公開済み release
 
-| Provider | この repository での状態 | Host API | 対応表 | 参照先 |
+| Provider | この repository での状態 | プロトコル | 対応表 | 参照先 |
 | --- | --- | --- | --- | --- |
-| **5.0.0** | default の現行 source target / candidate。Registry 公開は未確認 | `forms.takoform.com/v2` | exact Edge Form URL 18 種 | [Provider 5（英語）](/docs/provider-host-api-v2-source.html) |
-| **4.1.0** | Registry 公開済みの非推奨 legacy | `forms.takoform.com/v1` | Edge Form 17 種 | [旧版の入門ガイド](/ja/docs/getting-started.html) |
+| **5.0.0** | default の現行 source target / candidate。Registry 公開は未確認 | `takoform.com/v1` | Edge Forms `1.0.0` 18 種 | [Provider reference（英語）](/docs/reference.html) |
+| **4.1.0** | Registry 公開済みの非推奨 legacy | `forms.takoform.com/v1` | 旧 Edge Form 17 種 | [v3 to v4 migration（英語）](/release/migrations/v3-to-v4.html) |
 
 4.1.0 の署名済み tag、GitHub Release、Registry readback は
 [Provider release identity ledger](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/provider-release-identities.json)
 にあります。[5.0.0 descriptor](https://github.com/tako0614/terraform-provider-takoform/blob/main/release/candidates/provider-v5.0.0.json)
-は default の現行 source target を指定するもので、Registry 公開を証明しません。Host API v1 と
-Provider 4.1.0 は非推奨で、default Provider 5 entrypoint は v1 をサポートしません。
+は default の現行 source target を指定するもので、Registry 公開を証明しません。旧来の `forms.takoform.com/v1` と
+Provider 4.1.0 は非推奨で、default Provider 5 entrypoint は旧 `forms.takoform.com/v1` をサポートしません。
 Provider release と Host API support は独立しています。pin を変える前に
 [Registry の公開一覧](https://registry.terraform.io/providers/tako0614/takoform/latest)と exact version の readback を確認してください。
 
 **Provider 4 の state は Provider 5 へ自動変換されません。** 既存 v4 workspace の
-移行は別に計画し、検証する必要があります。ソースから通常 build した plugin は v2 を使い、
-v2 での失敗時に v1 へ切り替えません。
+移行は別に計画し、検証する必要があります。ソースから通常 build した plugin は `takoform.com/v1` を使い、
+旧 `forms.takoform.com/v1` へ切り替えません。
 
 ## 非推奨 Provider 4 の identity
 
@@ -31,12 +31,13 @@ v2 での失敗時に v1 へ切り替えません。
 4 フィールドからなる exact FormRef を記録し、package digest は別に package bytes を識別します。
 [embedded candidate snapshot](/forms/candidates/edge.forms.takoform.com/candidate-set.json)の
 `publicationStatus: unpublished` は外部での公開 evidence ではありません。
-Core v1.0.1 への参照はこの v1 reference の過去の互換性 checkpoint であり、現行の default Provider や
-Host API lane を説明するものではありません。
+Core v1.0.1 への参照はこの旧版 reference の過去の互換性 checkpoint であり、現行の default Provider や
+Takoform v1（`takoform.com/v1`）プロトコルを説明するものではありません。
 
-Provider 5 は `form_url` に exact publisher Form URL を記録し、独自の schema と
-private intent-store 契約を使います。18 種の対応表と exact definition version は
-Provider 5 reference にあります。
+Provider 5 は **Takoform v1**（`takoform.com/v1`）を対象とし、
+[`takoform-forms` commit `a56be68572733893d16be304cf9ca682620f22c1`](https://github.com/tako0614/takoform-forms/commit/a56be68572733893d16be304cf9ca682620f22c1)
+の exact Edge Forms `1.0.0` URL 全 18 種に対応します。全 18 種のリソース一覧は
+[Provider reference（英語）](/docs/reference.html) にあります。
 
 ## 公開済み版の互換性履歴
 

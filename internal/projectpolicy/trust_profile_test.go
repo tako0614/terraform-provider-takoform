@@ -181,9 +181,9 @@ func validateCurrentReleaseIdentityAxes(current releaseDescriptor) error {
 	case 2:
 		if !regexp.MustCompile(`^5\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(current.Version) ||
 			current.FormIdentityModel != "exact-published-urls" || current.FormSetTag != "" ||
-			current.Versioning.PortableAPIVersion != "forms.takoform.com/v2" ||
+			current.Versioning.PortableAPIVersion != "takoform.com/v1" ||
 			current.Versioning.FormPackageVersions != "independent-from-form-url" {
-			return fmt.Errorf("Provider 5 requires schema 2, exact published URLs and Host API v2")
+			return fmt.Errorf("Provider 5 requires schema 2, exact published URLs and takoform.com/v1")
 		}
 	default:
 		return fmt.Errorf("unsupported current Provider release schema %d", current.SchemaVersion)

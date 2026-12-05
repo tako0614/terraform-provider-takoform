@@ -19,17 +19,20 @@ func generatePublishedSurfaces(root string) error {
 	if err := validatePublishedSurfaceCatalog(); err != nil {
 		return err
 	}
-	for _, relativeParent := range []string{"docs", "examples", "forms"} {
+	for _, relativeParent := range []string{"examples", "forms"} {
 		if err := prepareGeneratedDirectoryPath(root, relativeParent); err != nil {
 			return err
 		}
 	}
-	for _, relativeRoot := range []string{"docs/resources", "examples/resources"} {
-		if err := resetGeneratedTree(filepath.Join(root, filepath.FromSlash(relativeRoot))); err != nil {
-			return err
-		}
+	if err := resetGeneratedTree(filepath.Join(root, "examples", "resources")); err != nil {
+		return err
 	}
 	for _, surface := range renderPublishedSurfaces() {
+		// docs/resources/ holds the live Provider 5 / Takoform v1 Registry docs
+		// for all 18 Edge Forms 1.0.0 and is verified separately.
+		if strings.HasPrefix(surface.path, "docs/resources/") {
+			continue
+		}
 		path := filepath.Join(root, filepath.FromSlash(surface.path))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
@@ -77,13 +80,18 @@ func VerifyPublishedSurfaces(root string) error {
 	if err := validatePublishedSurfaceCatalog(); err != nil {
 		return err
 	}
-	for _, relativeRoot := range []string{"docs/resources", "examples/resources", "forms"} {
+	for _, relativeRoot := range []string{"examples/resources", "forms"} {
 		if err := verifyGeneratedDirectoryPath(root, relativeRoot); err != nil {
 			return err
 		}
 	}
 	surfaces := renderPublishedSurfaces()
 	for _, surface := range surfaces {
+		// docs/resources/ holds the live Provider 5 / Takoform v1 Registry docs
+		// for all 18 Edge Forms 1.0.0 and is verified separately.
+		if strings.HasPrefix(surface.path, "docs/resources/") {
+			continue
+		}
 		path := filepath.Join(root, filepath.FromSlash(surface.path))
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -181,20 +189,13 @@ func prepareGeneratedDirectoryPath(root, relative string) error {
 }
 
 func verifyPublishedSurfaceInventory(root string, surfaces []publishedSurface) error {
-	expectedDocs := make(map[string]struct{}, currentFormCount())
 	expectedExamples := make(map[string]struct{}, currentFormCount()*2)
 	for _, surface := range surfaces {
-		switch {
-		case strings.HasPrefix(surface.path, "docs/resources/"):
-			expectedDocs[strings.TrimPrefix(surface.path, "docs/resources/")] = struct{}{}
-		case strings.HasPrefix(surface.path, "examples/resources/"):
+		if strings.HasPrefix(surface.path, "examples/resources/") {
 			relative := strings.TrimPrefix(surface.path, "examples/resources/")
 			expectedExamples[relative] = struct{}{}
 			expectedExamples[filepath.ToSlash(filepath.Dir(relative))] = struct{}{}
 		}
-	}
-	if err := verifyExactGeneratedTree(root, "docs/resources", expectedDocs); err != nil {
-		return err
 	}
 	return verifyExactGeneratedTree(root, "examples/resources", expectedExamples)
 }

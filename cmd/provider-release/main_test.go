@@ -33,8 +33,8 @@ func TestReleaseDescriptorPinsPublicIdentityAndSigner(t *testing.T) {
 	if !providerV5StableVersionPattern.MatchString(desc.Version) {
 		t.Fatalf("current provider release descriptor must be stable Provider 5 SemVer, got %q", desc.Version)
 	}
-	if desc.Versioning.PortableAPIVersion != "forms.takoform.com/v2" {
-		t.Fatalf("current provider candidate must target Host API v2, got %q", desc.Versioning.PortableAPIVersion)
+	if desc.Versioning.PortableAPIVersion != "takoform.com/v1" {
+		t.Fatalf("current provider candidate must target takoform.com/v1, got %q", desc.Versioning.PortableAPIVersion)
 	}
 	if err := validateProvider5VersioningPolicy(desc.Versioning); err != nil {
 		t.Fatalf("versioning policy: %v", err)

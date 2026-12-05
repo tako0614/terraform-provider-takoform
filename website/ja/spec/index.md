@@ -11,6 +11,7 @@ exact Edge Form の定義と公開は
 ローカルに固定された Specification 1.1 の bytes と過去の判断記録は release の履歴であり、
 この Provider による新しい Specification や Host API の公開ではありません。
 
-公開済み v4 mapping は[Provider reference（英語）](/docs/reference.html)、
-ソースの v5 contract は[Provider 5 consumer reference（英語）](/docs/provider-host-api-v2-source.html)を参照してください。
+現行の Provider 5（`takoform.com/v1`・Edge Forms `1.0.0` 18 種）は
+[Provider reference（英語）](/docs/reference.html)、旧版 Provider 4 の履歴は
+[バージョンと互換性](/ja/docs/versions.html)を参照してください。
 Provider の実行可能な検証とその範囲は[Conformance（英語）](/conformance/)にあります。

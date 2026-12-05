@@ -40,14 +40,18 @@ const resourceDocs = readdirSync(
   .map((entry) => entry.name)
   .sort();
 
+const exampleResourceDirs = readdirSync(
+  path.join(repositoryRoot, "examples", "resources"),
+  { withFileTypes: true },
+)
+  .filter((entry) => entry.isDirectory() && entry.name.startsWith("takoform_"))
+  .map((entry) => entry.name)
+  .sort();
+
 const projections = [
   ...[
     "getting-started.md",
     "ja/getting-started.md",
-    "provider-host-api-v2-source.md",
-    "host-v2-intent-journal.md",
-    "private-input-source-v2.md",
-    "provider-private-snapshot-backend.md",
   ].map((name) => ({
     canonical: path.join(repositoryRoot, "docs", name),
     site: name === "ja/getting-started.md"
@@ -78,24 +82,21 @@ const projections = [
     canonical: path.join(repositoryRoot, "docs", "resources", name),
     site: path.join(repositoryRoot, "website", "docs", "resources", name),
   })),
-  ...resourceDocs.map((name) => ({
+  ...exampleResourceDirs.map((dirName) => ({
     canonical: path.join(
       repositoryRoot,
       "examples",
       "resources",
-      `takoform_${name.replace(/\.md$/, "")}`,
+      dirName,
       "resource.tf",
     ),
-    // The canonical resource docs link to `../../examples/resources/
-    // takoform_<name>/resource.tf`, so the static projection must keep the
-    // canonical directory name to serve those URLs.
     site: path.join(
       repositoryRoot,
       "website",
       "static",
       "examples",
       "resources",
-      `takoform_${name.replace(/\.md$/, "")}`,
+      dirName,
       "resource.tf",
     ),
   })),

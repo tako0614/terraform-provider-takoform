@@ -335,7 +335,7 @@ export function assertProviderReleaseCandidate(repositoryRoot) {
   );
   if (
     descriptor.publicationStatus !== "candidate-only" ||
-    !["forms.takoform.com/v1", "forms.takoform.com/v2"].includes(descriptor.versioning?.portableApiVersion)
+    !["forms.takoform.com/v1", "takoform.com/v1"].includes(descriptor.versioning?.portableApiVersion)
   ) {
     fail(
       "provider release descriptor is not a candidate-only stable Provider release on its declared Host API",
@@ -410,7 +410,7 @@ export function assertProviderReleaseCandidate(repositoryRoot) {
   if (
     identities.format !== "takoform.provider-form-identities@v1" ||
     (descriptor.schemaVersion === 2
-      ? identities.currentURLCandidate?.portableApiVersion !== "forms.takoform.com/v2" ||
+      ? identities.currentURLCandidate?.portableApiVersion !== "takoform.com/v1" ||
         identities.currentURLCandidate?.forms?.length !== 18
       : embedded?.portableApiVersion !== descriptor.versioning.portableApiVersion ||
         embedded?.families?.length !== 1 ||

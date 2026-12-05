@@ -4,7 +4,7 @@
   "tag": "v5.0.0",
   "sourceRepository": "github.com/tako0614/terraform-provider-takoform",
   "formPublisherRepository": "github.com/tako0614/takoform-forms",
-  "formPublisherCommit": "226518b42f6413e7c42dc291c2c9c147b6f96017",
+  "formPublisherCommit": "a56be68572733893d16be304cf9ca682620f22c1",
   "formIdentityModel": "exact-published-urls",
   "providerAddress": "registry.terraform.io/tako0614/takoform",
   "cliMatrix": [
@@ -33,7 +33,7 @@
   "publicationStatus": "candidate-only",
   "versioning": {
     "providerCompatibility": "semver-major",
-    "portableApiVersion": "forms.takoform.com/v2",
+    "portableApiVersion": "takoform.com/v1",
     "formDefinitionVersions": "independent-immutable-semver",
     "formPackageVersions": "independent-from-form-url"
   }

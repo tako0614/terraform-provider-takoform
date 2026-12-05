@@ -14,7 +14,7 @@ test("v5 release selects one stable exact-URL candidate without changing v4 hist
   expect(current.candidateDescriptorPath).toBe("release/candidates/provider-v5.0.0.json");
   expect(current.candidateFormIdentitiesPath).toBe("release/candidates/provider-v5.0.0-form-identities.json");
   expect(validateProvider5Candidate(root).forms).toHaveLength(18);
-  expect(readProviderDescriptor(root).versioning.portableApiVersion).toBe("forms.takoform.com/v2");
+  expect(readProviderDescriptor(root).versioning.portableApiVersion).toBe("takoform.com/v1");
   expect(providerReleaseBody(current.descriptor)).toContain("Provider v4.1.0 state");
   const published = JSON.parse(readFileSync(resolve(root, "release/provider-release-identities.json"), "utf8"));
   expect(published.entries.find((entry) => entry.version === "5.0.0")).toBeUndefined();
@@ -35,8 +35,8 @@ test("v5 candidate refuses a changed URL even if the registered source is change
       "release/version.json",
       "release/candidates/provider-v5.0.0.json",
       "release/candidates/provider-v5.0.0-form-identities.json",
-      "internal/edgev2/spec.go",
-      "internal/provider/v2_schema.go",
+      "internal/edgev1/catalog.go",
+      "internal/provider/v1_schema.go",
     ]) {
       mkdirSync(dirname(join(fixture, relative)), { recursive: true });
       copyFileSync(join(root, relative), join(fixture, relative));
@@ -44,13 +44,13 @@ test("v5 candidate refuses a changed URL even if the registered source is change
     const identityPath = join(fixture, "release/candidates/provider-v5.0.0-form-identities.json");
     const candidate = JSON.parse(readFileSync(identityPath, "utf8"));
     const queue = candidate.forms.find((form) => form.resourceType === "takoform_at_least_once_queue");
-    queue.formURL = queue.formURL.replace("0.2.0", "0.2.1");
+    queue.formURL = queue.formURL.replace("1.0.0", "1.0.1");
     writeFileSync(identityPath, `${JSON.stringify(candidate, null, 2)}\n`);
     expect(() => validateProvider5Candidate(fixture)).toThrow(/stale or mismatches/u);
 
-    const sourcePath = join(fixture, "internal/edgev2/spec.go");
+    const sourcePath = join(fixture, "internal/edgev1/catalog.go");
     writeFileSync(sourcePath, readFileSync(sourcePath, "utf8").replace(
-      "forms/AtLeastOnceQueue/0.2.0/", "forms/AtLeastOnceQueue/0.2.1/",
+      'formV1    = "/1.0.0/"', 'formV1    = "/1.0.1/"',
     ));
     expect(() => validateProvider5Candidate(fixture)).toThrow(/pinned publisher object/u);
   } finally {
