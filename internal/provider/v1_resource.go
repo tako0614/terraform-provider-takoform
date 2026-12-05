@@ -138,6 +138,9 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 
 	if r.def.spec == nil {
+		if len(resp.RequiresReplace) == 0 && !priorConfirmed.IsNull() && (priorPhase.IsNull() || priorPhase.IsUnknown() || priorPhase.ValueString() != "error") {
+			v1PreserveComputedStateIfNoOp(req.State.Raw, resp)
+		}
 		return
 	}
 	if !plannedSpec.IsKnown() {
@@ -206,6 +209,71 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		if changed {
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("spec").AtName(field))
 		}
+	}
+	if len(resp.RequiresReplace) == 0 && !priorConfirmed.IsNull() && (priorPhase.IsNull() || priorPhase.IsUnknown() || priorPhase.ValueString() != "error") {
+		v1PreserveComputedStateIfNoOp(req.State.Raw, resp)
+	}
+}
+
+func v1PreserveComputedStateIfNoOp(stateRaw tftypes.Value, resp *resource.ModifyPlanResponse) {
+	if stateRaw.IsNull() || !stateRaw.IsKnown() || resp.Plan.Raw.IsNull() || !resp.Plan.Raw.IsKnown() {
+		return
+	}
+	var priorFields, planFields map[string]tftypes.Value
+	if stateRaw.As(&priorFields) != nil || resp.Plan.Raw.As(&planFields) != nil {
+		return
+	}
+	if forceVal, ok := planFields["force_update"]; ok && forceVal.IsKnown() && !forceVal.IsNull() {
+		var force bool
+		if forceVal.As(&force) == nil && force {
+			return
+		}
+	}
+	inputAttrs := []string{
+		"name",
+		"client_reference",
+		"offering_id",
+		"offering_revision",
+		"allowance_id",
+		"force_update",
+		"private_input_nonce",
+		"spec",
+	}
+	for _, key := range inputAttrs {
+		planVal, hasPlan := planFields[key]
+		priorVal, hasPrior := priorFields[key]
+		if !hasPlan && !hasPrior {
+			continue
+		}
+		if hasPlan != hasPrior || !planVal.IsFullyKnown() || !planVal.Equal(priorVal) {
+			return
+		}
+	}
+	computedAttrs := []string{
+		"confirmed_generation",
+		"generation",
+		"phase",
+		"observed_json",
+		"output_json",
+		"last_operation",
+		"last_error_code",
+		"last_error_message",
+		"endpoint_url",
+		"hostname",
+		"url",
+	}
+	updated := false
+	for _, key := range computedAttrs {
+		priorVal, hasPrior := priorFields[key]
+		planVal, hasPlan := planFields[key]
+		if !hasPrior || !hasPlan || !priorVal.IsFullyKnown() || planVal.Equal(priorVal) {
+			continue
+		}
+		planFields[key] = priorVal
+		updated = true
+	}
+	if updated {
+		resp.Plan.Raw = tftypes.NewValue(resp.Plan.Raw.Type(), planFields)
 	}
 }
 
