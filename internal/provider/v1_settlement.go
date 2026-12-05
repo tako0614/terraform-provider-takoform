@@ -22,17 +22,55 @@ type v1BillingBinding struct {
 }
 
 func (r *v1Resource) modifyAllowancePlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if r.data == nil || r.data.discovery.Settlement == nil || req.Config.Raw.IsNull() || !req.Config.Raw.IsKnown() ||
-		req.State.Raw.IsNull() || !resp.Plan.Raw.Equal(req.State.Raw) {
+	if req.State.Raw.IsNull() || !req.State.Raw.IsKnown() || req.Config.Raw.IsNull() || !req.Config.Raw.IsKnown() {
+		return
+	}
+
+	cfgOfferingID := v1StringValue(ctx, req.Config, "offering_id", &resp.Diagnostics)
+	cfgOfferingRev := v1StringValue(ctx, req.Config, "offering_revision", &resp.Diagnostics)
+	cfgAllowanceID := v1StringValue(ctx, req.Config, "allowance_id", &resp.Diagnostics)
+
+	priorOfferingID := v1StringValue(ctx, req.State, "offering_id", &resp.Diagnostics)
+	priorOfferingRev := v1StringValue(ctx, req.State, "offering_revision", &resp.Diagnostics)
+	priorAllowanceID := v1StringValue(ctx, req.State, "allowance_id", &resp.Diagnostics)
+
+	planOfferingID := v1StringValue(ctx, resp.Plan, "offering_id", &resp.Diagnostics)
+	planOfferingRev := v1StringValue(ctx, resp.Plan, "offering_revision", &resp.Diagnostics)
+	planAllowanceID := v1StringValue(ctx, resp.Plan, "allowance_id", &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if cfgOfferingID.IsNull() && planOfferingID.IsUnknown() && !priorOfferingID.IsUnknown() {
+		planOfferingID = priorOfferingID
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("offering_id"), planOfferingID)...)
+	}
+	sameOffering := !planOfferingID.IsUnknown() && !priorOfferingID.IsUnknown() && planOfferingID.Equal(priorOfferingID)
+	if sameOffering && cfgOfferingRev.IsNull() && planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() {
+		planOfferingRev = priorOfferingRev
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("offering_revision"), planOfferingRev)...)
+	}
+	sameOfferingRevision := sameOffering && !planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() && planOfferingRev.Equal(priorOfferingRev)
+	if resp.Diagnostics.HasError() || !sameOfferingRevision || !cfgAllowanceID.IsNull() {
+		return
+	}
+
+	prior := v1BillingBinding{
+		id:        priorOfferingID.ValueString(),
+		revision:  priorOfferingRev.ValueString(),
+		allowance: priorAllowanceID.ValueString(),
+	}
+	// When Settlement is absent or there is no prior allowance to detach, an
+	// unconfigured allowance_id on an unchanged Offering keeps its prior state.
+	if r.data == nil || r.data.discovery.Settlement == nil || prior.id == "" || prior.revision == "" || prior.allowance == "" {
+		if planAllowanceID.IsUnknown() && !priorAllowanceID.IsUnknown() {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), priorAllowanceID)...)
+		}
 		return
 	}
 	// A null Optional+Computed value may inherit the prior allowance in
-	// Terraform's proposed state. A free Offering still needs a detach plan.
-	configured := v1StringValue(ctx, req.Config, "allowance_id", &resp.Diagnostics)
-	prior := v1ReadBilling(ctx, req.State, &resp.Diagnostics)
-	if resp.Diagnostics.HasError() || !configured.IsNull() || prior.id == "" || prior.revision == "" || prior.allowance == "" {
-		return
-	}
+	// Terraform's proposed state, or become unknown on a sibling update.
+	// A free Offering detaches the removed allowance; a paid Offering keeps it.
 	offering, err := r.selectOffering(ctx, prior)
 	if err != nil {
 		v1HostError(&resp.Diagnostics, "Cannot check the current Takoform Offering for allowance removal", err)
@@ -41,6 +79,10 @@ func (r *v1Resource) modifyAllowancePlan(ctx context.Context, req resource.Modif
 	if offering.Pricing == "free" {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), types.StringNull())...)
 		v1MarkMutationOutputsUnknown(ctx, resp)
+		return
+	}
+	if planAllowanceID.IsUnknown() && !priorAllowanceID.IsUnknown() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), priorAllowanceID)...)
 	}
 }
 
@@ -135,9 +177,66 @@ func (r *v1Resource) resolveSettlement(ctx context.Context, selection, prior v1B
 	return settlement, nil
 }
 
+func (d *v1ProviderData) getOfferingRevision(ctx context.Context, id, revision string) (hostv1.Offering, error) {
+	key := v1OfferingRevisionKey{id: id, revision: revision}
+	for {
+		d.offeringMu.RLock()
+		cached := d.offeringCache[key]
+		d.offeringMu.RUnlock()
+		if cached != nil {
+			return *cached, nil
+		}
+
+		d.offeringMu.Lock()
+		if cached = d.offeringCache[key]; cached != nil {
+			d.offeringMu.Unlock()
+			return *cached, nil
+		}
+		if flight := d.offeringFlights[key]; flight != nil {
+			d.offeringMu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err == nil {
+					return flight.offering, nil
+				}
+				if ctx.Err() == nil && (errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded)) {
+					continue
+				}
+				return hostv1.Offering{}, flight.err
+			case <-ctx.Done():
+				return hostv1.Offering{}, ctx.Err()
+			}
+		}
+		if d.offeringFlights == nil {
+			d.offeringFlights = make(map[v1OfferingRevisionKey]*v1OfferingFlight)
+		}
+		flight := &v1OfferingFlight{done: make(chan struct{})}
+		d.offeringFlights[key] = flight
+		d.offeringMu.Unlock()
+
+		offering, err := d.client.GetOfferingRevision(ctx, id, revision)
+
+		d.offeringMu.Lock()
+		delete(d.offeringFlights, key)
+		if err == nil {
+			if d.offeringCache == nil {
+				d.offeringCache = make(map[v1OfferingRevisionKey]*hostv1.Offering)
+			}
+			stored := offering
+			d.offeringCache[key] = &stored
+		}
+		flight.offering = offering
+		flight.err = err
+		close(flight.done)
+		d.offeringMu.Unlock()
+
+		return offering, err
+	}
+}
+
 func (r *v1Resource) selectOffering(ctx context.Context, selection v1BillingBinding) (hostv1.Offering, error) {
 	if selection.revision != "" {
-		offering, err := r.data.client.GetOfferingRevision(ctx, selection.id, selection.revision)
+		offering, err := r.data.getOfferingRevision(ctx, selection.id, selection.revision)
 		if err != nil {
 			return hostv1.Offering{}, err
 		}

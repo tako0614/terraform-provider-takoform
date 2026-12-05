@@ -794,3 +794,89 @@ func TestDiscoveryRefreshRetainsValidatedCache(t *testing.T) {
 		t.Fatalf("unexpected requests after canceled discovery: %d", calls)
 	}
 }
+
+func TestNonCreateTransportErrorsPreserveUnderlyingCauseAndAreNotAmbiguousCreate(t *testing.T) {
+	connRefused := errors.New("dial tcp 127.0.0.1:8787: connect: connection refused")
+	dnsErr := errors.New("lookup host.invalid: no such host")
+	tlsErr := errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority")
+
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{name: "connection refused on Discover", cause: connRefused},
+		{name: "DNS error on Discover", cause: dnsErr},
+		{name: "TLS error on Discover", cause: tlsErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, tc.cause
+			})
+			c := hostv1.New(origin, token, &http.Client{Transport: rt})
+			_, err := c.Discover(t.Context())
+			if err == nil {
+				t.Fatal("expected discovery transport error")
+			}
+			if !errors.Is(err, tc.cause) {
+				t.Fatalf("error %v does not wrap underlying cause %v", err, tc.cause)
+			}
+			if !strings.Contains(err.Error(), tc.cause.Error()) {
+				t.Fatalf("error %q lost underlying message %q", err.Error(), tc.cause.Error())
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "ambiguous create") {
+				t.Fatalf("non-create error %q must not report ambiguous create", err.Error())
+			}
+			if hostv1.IsCreateResourceOutcomeUncertain(err) {
+				t.Fatalf("non-create error %v must not be classified as uncertain create", err)
+			}
+		})
+	}
+
+	t.Run("GET GetResource transport error preserves cause without ambiguous create", func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			return nil, connRefused
+		})
+		c := hostv1.New(origin, token, &http.Client{Transport: rt})
+		if _, err := c.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.GetResource(t.Context(), "res-1", false)
+		if err == nil {
+			t.Fatal("expected GET transport error")
+		}
+		if !errors.Is(err, connRefused) || !strings.Contains(err.Error(), connRefused.Error()) {
+			t.Fatalf("GET error %v lost underlying cause %v", err, connRefused)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "ambiguous create") || hostv1.IsCreateResourceOutcomeUncertain(err) {
+			t.Fatalf("GET error %v must not be classified as ambiguous create", err)
+		}
+	})
+
+	t.Run("CreateResource transport error stays uncertain while preserving underlying cause", func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		c := hostv1.New(origin, token, &http.Client{Transport: rt})
+		if _, err := c.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.CreateResource(t.Context(), hostv1.CreateResourceRequest{
+			IdempotencyKey: key, Form: form, Name: "widget", Spec: map[string]any{"size": 1},
+		})
+		if err == nil {
+			t.Fatal("expected CreateResource transport error")
+		}
+		if !hostv1.IsCreateResourceOutcomeUncertain(err) {
+			t.Fatalf("CreateResource transport error %v must be classified as uncertain", err)
+		}
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
+			t.Fatalf("CreateResource transport error %v must preserve underlying cause %v", err, io.ErrUnexpectedEOF)
+		}
+	})
+}

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/tako0614/terraform-provider-takoform/internal/edgev1"
 	"github.com/tako0614/terraform-provider-takoform/internal/hostv1"
@@ -48,6 +50,135 @@ func v1SpecFromValue(ctx context.Context, value types.Object, def v1FormDef) (ma
 		return nil, errors.New("typed spec cannot be encoded as strict JSON")
 	}
 	return normalized, nil
+}
+
+func v1ValidatePartialSpecFromPlan(ctx context.Context, plan tfsdk.Plan, def v1FormDef) error {
+	if def.spec == nil {
+		return nil
+	}
+	var value types.Object
+	if diags := plan.GetAttribute(ctx, path.Root("spec"), &value); diags.HasError() {
+		return errors.New("typed spec could not be decoded")
+	}
+	if value.IsNull() || value.IsUnknown() {
+		return nil
+	}
+	wire, err := v1PartialObjectToWire(ctx, value, def.spec)
+	if err != nil {
+		return err
+	}
+	if err := edgev1.ValidatePartialSpec(def.form, wire); err != nil {
+		return fmt.Errorf("typed spec does not match the exact Form: %w", err)
+	}
+	return nil
+}
+
+func v1PartialObjectToWire(ctx context.Context, value types.Object, attrs map[string]schema.Attribute) (map[string]any, error) {
+	out := make(map[string]any, len(attrs))
+	for key, attribute := range attrs {
+		item := value.Attributes()[key]
+		if item == nil || item.IsNull() {
+			continue
+		}
+		if item.IsUnknown() {
+			out[v2WireName(key)] = edgev1.Unknown
+			continue
+		}
+		if key == "vars_json" {
+			str, ok := item.(basetypes.StringValuable)
+			if !ok {
+				return nil, errors.New("vars_json must be a string")
+			}
+			stringValue, diags := str.ToStringValue(ctx)
+			if diags.HasError() {
+				return nil, errors.New("vars_json must be a string")
+			}
+			parsed, err := jsonv2.Decode([]byte(stringValue.ValueString()))
+			if err != nil {
+				return nil, errors.New("vars_json must be strict JSON")
+			}
+			obj, ok := parsed.(map[string]any)
+			if !ok {
+				return nil, errors.New("vars_json must be a JSON object")
+			}
+			out["vars"] = obj
+			continue
+		}
+		wire, err := v1PartialValueToWire(ctx, item, attribute)
+		if err != nil {
+			return nil, fmt.Errorf("spec.%s: %w", key, err)
+		}
+		out[v2WireName(key)] = wire
+	}
+	return out, nil
+}
+
+func v1PartialValueToWire(ctx context.Context, value attr.Value, attribute schema.Attribute) (any, error) {
+	if value.IsUnknown() {
+		return edgev1.Unknown, nil
+	}
+	if value.IsNull() {
+		return nil, errors.New("required value is null")
+	}
+	switch v := value.(type) {
+	case basetypes.StringValuable:
+		stringValue, diags := v.ToStringValue(ctx)
+		if diags.HasError() {
+			return nil, errors.New("invalid string value")
+		}
+		return stringValue.ValueString(), nil
+	case types.Int64:
+		return json.Number(fmt.Sprintf("%d", v.ValueInt64())), nil
+	case types.Bool:
+		return v.ValueBool(), nil
+	case types.Object:
+		nested, ok := attribute.(schema.SingleNestedAttribute)
+		if !ok {
+			return nil, errors.New("unexpected nested object")
+		}
+		return v1PartialObjectToWire(ctx, v, nested.Attributes)
+	case types.List:
+		return v1PartialCollectionToWire(ctx, v.Elements(), attribute)
+	case types.Set:
+		return v1PartialCollectionToWire(ctx, v.Elements(), attribute)
+	case types.Map:
+		out := make(map[string]any, len(v.Elements()))
+		for name, elem := range v.Elements() {
+			if elem.IsUnknown() {
+				out[name] = edgev1.Unknown
+				continue
+			}
+			str, ok := elem.(types.String)
+			if !ok || str.IsNull() {
+				return nil, errors.New("string map values must be non-null strings")
+			}
+			out[name] = str.ValueString()
+		}
+		return out, nil
+	default:
+		return nil, errors.New("unsupported typed spec attribute")
+	}
+}
+
+func v1PartialCollectionToWire(ctx context.Context, elements []attr.Value, attribute schema.Attribute) ([]any, error) {
+	var itemAttribute schema.Attribute
+	switch nested := attribute.(type) {
+	case schema.ListNestedAttribute:
+		itemAttribute = schema.SingleNestedAttribute{Attributes: nested.NestedObject.Attributes}
+	case schema.SetNestedAttribute:
+		itemAttribute = schema.SingleNestedAttribute{Attributes: nested.NestedObject.Attributes}
+	default:
+		itemAttribute = schema.StringAttribute{}
+	}
+	out := make([]any, 0, len(elements))
+	for _, item := range elements {
+		converted, err := v1PartialValueToWire(ctx, item, itemAttribute)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, converted)
+	}
+	return out, nil
 }
 
 func v1StateSpec(ctx context.Context, def v1FormDef, spec map[string]any) (attr.Value, error) {

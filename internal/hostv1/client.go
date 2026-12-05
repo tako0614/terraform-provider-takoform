@@ -139,17 +139,18 @@ const (
 )
 
 type request struct {
-	method, path        string
-	query               url.Values
-	access              access
-	input               any
-	key                 string
-	generation          *int64
-	paymentCredential   string
-	body                []byte
-	bearer              string
-	mutation            bool
-	idempotencyOptional bool
+	method, path            string
+	query                   url.Values
+	access                  access
+	input                   any
+	key                     string
+	generation              *int64
+	paymentCredential       string
+	body                    []byte
+	bearer                  string
+	mutation                bool
+	idempotencyOptional     bool
+	trackAmbiguousTransport bool
 }
 
 type response struct {
@@ -271,21 +272,21 @@ func (c *Client) do(ctx context.Context, req request, target string) (response, 
 		if ctx.Err() != nil {
 			return response{}, ctx.Err()
 		}
-		return response{}, fmt.Errorf("takoform v1: HTTP request failed: %w", errAmbiguousCreateTransport)
+		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: HTTP request failed: %w", err))
 	}
 	defer res.Body.Close()
 	if res.ContentLength > maxResponseBytes {
-		return response{}, fmt.Errorf("takoform v1: response exceeds 8 MiB: %w", errAmbiguousCreateTransport)
+		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"))
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil {
 		if ctx.Err() != nil {
 			return response{}, ctx.Err()
 		}
-		return response{}, fmt.Errorf("takoform v1: failed to read response: %w", errAmbiguousCreateTransport)
+		return response{}, wrapTransportError(req, fmt.Errorf("takoform v1: failed to read response: %w", err))
 	}
 	if len(data) > maxResponseBytes {
-		return response{}, fmt.Errorf("takoform v1: response exceeds 8 MiB: %w", errAmbiguousCreateTransport)
+		return response{}, wrapTransportError(req, errors.New("takoform v1: response exceeds 8 MiB"))
 	}
 	return response{status: res.StatusCode, header: res.Header, body: data, target: r.URL}, nil
 }

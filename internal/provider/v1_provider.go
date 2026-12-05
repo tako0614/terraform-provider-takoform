@@ -2,12 +2,15 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -41,12 +44,27 @@ type v1ProviderConfig struct {
 	AllowInsecureLoopback types.Bool   `tfsdk:"allow_insecure_loopback"`
 }
 
+type v1OfferingRevisionKey struct {
+	id       string
+	revision string
+}
+
+type v1OfferingFlight struct {
+	done     chan struct{}
+	offering hostv1.Offering
+	err      error
+}
+
 type v1ProviderData struct {
 	client                *hostv1.Client
 	discovery             hostv1.Discovery
 	settlementAllowanceID string
 	runtimeInputNonce     string
 	runtimeInputs         map[string]string
+
+	offeringMu      sync.RWMutex
+	offeringCache   map[v1OfferingRevisionKey]*hostv1.Offering
+	offeringFlights map[v1OfferingRevisionKey]*v1OfferingFlight
 }
 
 var _ provider.Provider = (*v1Provider)(nil)
@@ -159,9 +177,15 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 		}
 	}
 	nonce := cfg.RuntimeInputNonce.ValueString()
-	if err := validateV3RuntimeInputProviderConfiguration(nonce, runtimeInputs); err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", err.Error())
-		return
+	if nonce != "" || len(runtimeInputs) > 0 {
+		if err := validateV1RuntimeInputNonce(nonce); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("runtime_input_nonce"), "Invalid runtime_input_nonce", err.Error())
+			return
+		}
+		if err := validateV3RuntimeInputProviderConfiguration(nonce, runtimeInputs); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("runtime_inputs"), "Invalid runtime input configuration", err.Error())
+			return
+		}
 	}
 
 	client := hostv1.New(endpoint, token, p.httpClient, hostv1.Options{AllowInsecureLoopback: allowLoopback})
@@ -182,9 +206,25 @@ func (p *v1Provider) Configure(ctx context.Context, req provider.ConfigureReques
 	data := &v1ProviderData{
 		client: client, discovery: discovery, settlementAllowanceID: allowanceID,
 		runtimeInputNonce: nonce, runtimeInputs: cloneV3RuntimeInputStrings(runtimeInputs),
+		offeringCache: make(map[v1OfferingRevisionKey]*hostv1.Offering),
 	}
 	resp.ResourceData = data
 	resp.DataSourceData = data
+}
+
+func validateV1RuntimeInputNonce(nonce string) error {
+	const formatHint = "canonical unpadded base64url encoding of at least 16 bytes (22..128 characters with zero trailing unused padding bits in the last base64url character, e.g. `openssl rand -base64 16 | tr '+/' '-_' | tr -d '='`)"
+	if nonce == "" {
+		return errors.New("runtime_input_nonce is required when runtime_inputs is set; provide a " + formatHint)
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(nonce)
+	valid := v3RuntimeInputsNoncePattern.MatchString(nonce) && err == nil &&
+		len(decoded) >= 16 && base64.RawURLEncoding.EncodeToString(decoded) == nonce
+	clearV3RuntimeInputBytes(decoded)
+	if !valid {
+		return errors.New("runtime_input_nonce must be a " + formatHint)
+	}
+	return nil
 }
 
 func validateV1Endpoint(endpoint string, allowLoopback bool) error {

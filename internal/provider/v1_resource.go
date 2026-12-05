@@ -70,10 +70,15 @@ func (r *v1Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 	plannedSpec := plannedFields["spec"]
 	var next map[string]any
-	if r.def.spec != nil && plannedSpec.IsFullyKnown() {
-		var err error
-		next, err = v1SpecFromPlan(ctx, req.Plan, r.def)
-		if err != nil {
+	if r.def.spec != nil && plannedSpec.IsKnown() && !plannedSpec.IsNull() {
+		if plannedSpec.IsFullyKnown() {
+			var err error
+			next, err = v1SpecFromPlan(ctx, req.Plan, r.def)
+			if err != nil {
+				resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid Edge Form spec", err.Error())
+				return
+			}
+		} else if err := v1ValidatePartialSpecFromPlan(ctx, req.Plan, r.def); err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid Edge Form spec", err.Error())
 			return
 		}
