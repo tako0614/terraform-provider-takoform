@@ -46,12 +46,38 @@ func (r *v1Resource) modifyAllowancePlan(ctx context.Context, req resource.Modif
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("offering_id"), planOfferingID)...)
 	}
 	sameOffering := !planOfferingID.IsUnknown() && !priorOfferingID.IsUnknown() && planOfferingID.Equal(priorOfferingID)
-	if sameOffering && cfgOfferingRev.IsNull() && planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() {
+	if !sameOffering {
+		if cfgOfferingRev.IsNull() {
+			planOfferingRev = types.StringUnknown()
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("offering_revision"), planOfferingRev)...)
+		}
+		if cfgAllowanceID.IsNull() {
+			planAllowanceID = types.StringUnknown()
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), planAllowanceID)...)
+		}
+		v1MarkMutationOutputsUnknown(ctx, resp)
+		return
+	}
+	if cfgOfferingRev.IsNull() && planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() {
 		planOfferingRev = priorOfferingRev
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("offering_revision"), planOfferingRev)...)
 	}
-	sameOfferingRevision := sameOffering && !planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() && planOfferingRev.Equal(priorOfferingRev)
-	if resp.Diagnostics.HasError() || !sameOfferingRevision || !cfgAllowanceID.IsNull() {
+	sameOfferingRevision := !planOfferingRev.IsUnknown() && !priorOfferingRev.IsUnknown() && planOfferingRev.Equal(priorOfferingRev)
+	if !sameOfferingRevision {
+		if cfgAllowanceID.IsNull() {
+			planAllowanceID = types.StringUnknown()
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), planAllowanceID)...)
+		}
+		v1MarkMutationOutputsUnknown(ctx, resp)
+		return
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !cfgAllowanceID.IsNull() {
+		if planAllowanceID.IsUnknown() || !planAllowanceID.Equal(priorAllowanceID) {
+			v1MarkMutationOutputsUnknown(ctx, resp)
+		}
 		return
 	}
 
@@ -64,7 +90,11 @@ func (r *v1Resource) modifyAllowancePlan(ctx context.Context, req resource.Modif
 	// unconfigured allowance_id on an unchanged Offering keeps its prior state.
 	if r.data == nil || r.data.discovery.Settlement == nil || prior.id == "" || prior.revision == "" || prior.allowance == "" {
 		if planAllowanceID.IsUnknown() && !priorAllowanceID.IsUnknown() {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), priorAllowanceID)...)
+			planAllowanceID = priorAllowanceID
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), planAllowanceID)...)
+		}
+		if planAllowanceID.IsUnknown() || !planAllowanceID.Equal(priorAllowanceID) {
+			v1MarkMutationOutputsUnknown(ctx, resp)
 		}
 		return
 	}
@@ -82,7 +112,11 @@ func (r *v1Resource) modifyAllowancePlan(ctx context.Context, req resource.Modif
 		return
 	}
 	if planAllowanceID.IsUnknown() && !priorAllowanceID.IsUnknown() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), priorAllowanceID)...)
+		planAllowanceID = priorAllowanceID
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("allowance_id"), planAllowanceID)...)
+	}
+	if planAllowanceID.IsUnknown() || !planAllowanceID.Equal(priorAllowanceID) {
+		v1MarkMutationOutputsUnknown(ctx, resp)
 	}
 }
 
@@ -214,21 +248,34 @@ func (d *v1ProviderData) getOfferingRevision(ctx context.Context, id, revision s
 		d.offeringFlights[key] = flight
 		d.offeringMu.Unlock()
 
-		offering, err := d.client.GetOfferingRevision(ctx, id, revision)
-
-		d.offeringMu.Lock()
-		delete(d.offeringFlights, key)
-		if err == nil {
-			if d.offeringCache == nil {
-				d.offeringCache = make(map[v1OfferingRevisionKey]*hostv1.Offering)
-			}
-			stored := offering
-			d.offeringCache[key] = &stored
-		}
-		flight.offering = offering
-		flight.err = err
-		close(flight.done)
-		d.offeringMu.Unlock()
+		var (
+			offering hostv1.Offering
+			err      error
+		)
+		func() {
+			completed := false
+			defer func() {
+				d.offeringMu.Lock()
+				delete(d.offeringFlights, key)
+				if completed && err == nil {
+					if d.offeringCache == nil {
+						d.offeringCache = make(map[v1OfferingRevisionKey]*hostv1.Offering)
+					}
+					stored := offering
+					d.offeringCache[key] = &stored
+				}
+				flight.offering = offering
+				if completed {
+					flight.err = err
+				} else {
+					flight.err = errors.New("takoform v1: offering lookup aborted unexpectedly")
+				}
+				close(flight.done)
+				d.offeringMu.Unlock()
+			}()
+			offering, err = d.client.GetOfferingRevision(ctx, id, revision)
+			completed = true
+		}()
 
 		return offering, err
 	}

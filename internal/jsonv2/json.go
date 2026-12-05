@@ -43,16 +43,19 @@ func Decode(data []byte) (any, error) {
 	return value, nil
 }
 
-// Marshal rejects invalid Unicode in original Go values, marshals once, and
-// validates the emitted JSON before returning it.
+// Marshal rejects invalid Unicode in original Go values, marshals once without
+// HTML-escaping <, >, or &, and validates the emitted JSON before returning it.
 func Marshal(value any) ([]byte, error) {
 	if err := ValidateValue(value); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(value)
-	if err != nil {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
 		return nil, errors.New("value is not valid JSON")
 	}
+	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if err := Validate(data); err != nil {
 		return nil, errors.New("value emitted invalid JSON")
 	}

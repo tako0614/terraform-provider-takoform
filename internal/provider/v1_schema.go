@@ -53,7 +53,19 @@ func v1Artifact() schema.SingleNestedAttribute {
 }
 
 func v1JSON() schema.StringAttribute {
-	return schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("{}")}
+	return schema.StringAttribute{
+		CustomType: v2JSONSemanticStringType{},
+		Optional:   true,
+		Computed:   true,
+		Default:    stringdefault.StaticString("{}"),
+	}
+}
+
+func v1Hostname() schema.StringAttribute {
+	return schema.StringAttribute{
+		CustomType: v1HostnameSemanticStringType{},
+		Required:   true,
+	}
 }
 
 func v1Set(required bool, defaultEmpty bool) schema.SetAttribute {
@@ -102,7 +114,7 @@ var v1Forms = []v1FormDef{
 	{typeName: "takoform_static_asset_bundle", form: edgev1.StaticAssetBundleURL, spec: map[string]schema.Attribute{"artifact": v1Artifact()}},
 	{typeName: "takoform_worker_bundle", form: edgev1.WorkerBundleURL, spec: map[string]schema.Attribute{"artifact": v1Artifact()}},
 	{typeName: "takoform_worker_cron_trigger", form: edgev1.WorkerCronTriggerURL, spec: map[string]schema.Attribute{"worker": v1Ref(), "cron": v1String(true)}},
-	{typeName: "takoform_worker_custom_domain", form: edgev1.WorkerCustomDomainURL, spec: map[string]schema.Attribute{"worker": v1Ref(), "hostname": v1String(true)}},
+	{typeName: "takoform_worker_custom_domain", form: edgev1.WorkerCustomDomainURL, spec: map[string]schema.Attribute{"worker": v1Ref(), "hostname": v1Hostname()}},
 	{typeName: "takoform_worker_deployment", form: edgev1.WorkerDeploymentURL, spec: map[string]schema.Attribute{
 		"worker": v1Ref(), "versions": schema.SetNestedAttribute{Required: true, NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{"worker_version": v1Ref(), "weight": v1Int(true)}}},
 	}},
@@ -136,6 +148,7 @@ func (r *v1Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 		"last_operation": schema.StringAttribute{Computed: true}, "last_error_code": schema.StringAttribute{Computed: true}, "last_error_message": schema.StringAttribute{Computed: true},
 	}
 	if r.def.form == edgev1.WorkerEndpointURL {
+		attrs["hostname"] = schema.StringAttribute{Computed: true, Description: "Canonical hostname assigned to this WorkerEndpoint Resource."}
 		attrs["endpoint_url"] = schema.StringAttribute{Computed: true, Description: "Canonical HTTPS address assigned to this WorkerEndpoint Resource."}
 	}
 	if r.def.form == edgev1.WorkerCustomDomainURL {

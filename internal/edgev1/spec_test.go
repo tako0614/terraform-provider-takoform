@@ -357,7 +357,7 @@ func TestExtractReferencesPreservesDeclarationAndInputArrayOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []ResourceReference{
-		{Path: "worker", ResourceUID: "worker-a", AllowedForms: []string{ModuleWorkerURL}, Immutable: true},
+		{Path: "worker", ResourceUID: "worker-a", AllowedForms: []string{ModuleWorkerURL}, Immutable: true, MutatesTarget: true},
 		{Path: "bundle", ResourceUID: "bundle-a", AllowedForms: []string{WorkerBundleURL}, Immutable: true},
 		{Path: "assets.bundle", ResourceUID: "assets-a", AllowedForms: []string{StaticAssetBundleURL}, Immutable: true},
 		{Path: "kvBindings[0].resource", ResourceUID: "kv-z", AllowedForms: []string{EdgeKVNamespaceURL}, Immutable: true, MutatesTarget: true},
@@ -387,6 +387,16 @@ func TestExtractReferencesPreservesDeclarationAndInputArrayOrder(t *testing.T) {
 	}
 	if got[2].Immutable || !got[2].MutatesTarget || !reflect.DeepEqual(got[2].AllowedForms, []string{AtLeastOnceQueueURL}) {
 		t.Errorf("deadLetterQueue reference metadata = %#v", got[2])
+	}
+
+	for _, form := range []string{WorkerEndpointURL, WorkerCustomDomainURL} {
+		refs, err := ExtractReferences(form, edgeTestValidSpecs()[form])
+		if err != nil {
+			t.Fatalf("ExtractReferences(%s): %v", form, err)
+		}
+		if len(refs) != 1 || refs[0].Path != "worker" || !refs[0].Immutable || !refs[0].MutatesTarget {
+			t.Errorf("%s worker reference = %#v, want immutable+mutatesTarget", form, refs)
+		}
 	}
 }
 

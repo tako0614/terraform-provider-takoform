@@ -52,6 +52,18 @@ var (
 	}
 )
 
+// ValidateIdentifier checks the Takoform v1 identifier grammar used for
+// Resource names, UIDs, Operation IDs, Offering IDs, and Allowance IDs.
+func ValidateIdentifier(value string) bool {
+	return identifierPattern.MatchString(value)
+}
+
+// ValidateClientReference checks the Takoform v1 clientReference grammar
+// (valid UTF-8 of at most 128 Unicode scalar values).
+func ValidateClientReference(value string) bool {
+	return validString("reference", value, false)
+}
+
 func validString(rule, value string, allowLoopback bool) bool {
 	if pattern := wirePatterns[rule]; pattern != nil {
 		return pattern.MatchString(value)

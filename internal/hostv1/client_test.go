@@ -878,5 +878,241 @@ func TestNonCreateTransportErrorsPreserveUnderlyingCauseAndAreNotAmbiguousCreate
 		if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
 			t.Fatalf("CreateResource transport error %v must preserve underlying cause %v", err, io.ErrUnexpectedEOF)
 		}
+		if !hostv1.IsTransportError(err) {
+			t.Fatalf("CreateResource transport error %v must be classified as transport error", err)
+		}
+	})
+}
+
+func TestPrincipalInfoRequiresLabelAndMaxWindowPositive(t *testing.T) {
+	t.Run("missing principal label rejected", func(t *testing.T) {
+		c := scripted(t, discovery,
+			exchange{method: "GET", path: "/api/me", status: 200, reply: `{"principal":"org-1"}`},
+			exchange{method: "GET", path: "/api/me", status: 200, reply: `{"principal":"org-1","label":null}`},
+		)
+		if _, err := c.Me(t.Context()); err == nil {
+			t.Fatal("accepted PrincipalInfo without label member")
+		}
+		me, err := c.Me(t.Context())
+		if err != nil || me.Principal != "org-1" || me.Label != nil {
+			t.Fatalf("PrincipalInfo with null label failed: %+v, %v", me, err)
+		}
+	})
+
+	t.Run("zero payment method maxWindowSeconds rejected", func(t *testing.T) {
+		badSettlement := strings.Replace(settlement, `"maxWindowSeconds":null`, `"maxWindowSeconds":0`, 1)
+		badDoc := strings.TrimSuffix(discovery, "}") + `,"settlement":` + badSettlement + "}"
+		rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return resp(200, badDoc), nil
+		})
+		if _, err := hostv1.New(origin, token, &http.Client{Transport: rt}).Discover(t.Context()); err == nil {
+			t.Fatal("accepted payment method with maxWindowSeconds=0")
+		}
+	})
+}
+
+func TestDiscoverDoesNotBlockConcurrentAPICalls(t *testing.T) {
+	discoverStarted := make(chan struct{})
+	releaseDiscover := make(chan struct{})
+	var discoverCount atomic.Int32
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case hostv1.DiscoveryPath:
+			if discoverCount.Add(1) == 2 {
+				close(discoverStarted)
+				<-releaseDiscover
+			}
+			return resp(200, discovery), nil
+		case "/api/me":
+			return resp(200, principal), nil
+		default:
+			return nil, errors.New("unexpected path")
+		}
+	})
+	c := hostv1.New(origin, token, &http.Client{Transport: rt})
+	if _, err := c.Discover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Discover(t.Context())
+		done <- err
+	}()
+	<-discoverStarted
+	// Concurrent Me() must complete immediately while Discover is in flight.
+	meDone := make(chan error, 1)
+	go func() {
+		_, err := c.Me(t.Context())
+		meDone <- err
+	}()
+	select {
+	case err := <-meDone:
+		if err != nil {
+			t.Fatalf("Me while Discover in flight: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseDiscover)
+		t.Fatal("Discover held lock across network I/O and blocked concurrent Me()")
+	}
+	close(releaseDiscover)
+	if err := <-done; err != nil {
+		t.Fatalf("second Discover: %v", err)
+	}
+}
+
+func TestTokenSourcePerRequestRotation(t *testing.T) {
+	var current atomic.Value
+	current.Store("token-v1")
+	var tokenCalls atomic.Int32
+	var seenAuth []string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case hostv1.DiscoveryPath:
+			if r.Header.Get("Authorization") != "" {
+				t.Error("public discovery sent Authorization")
+			}
+			return resp(200, discovery), nil
+		case "/api/me":
+			seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+			return resp(200, principal), nil
+		default:
+			return nil, errors.New("unexpected path")
+		}
+	})
+	c := hostv1.New(origin, "", &http.Client{Transport: rt}, hostv1.Options{
+		TokenSource: func() (string, error) {
+			tokenCalls.Add(1)
+			v := current.Load().(string)
+			if v == "fail" {
+				return "", errors.New("token unavailable")
+			}
+			return v, nil
+		},
+	})
+	if _, err := c.Discover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if tokenCalls.Load() != 0 {
+		t.Fatalf("Discover called TokenSource %d times, want 0", tokenCalls.Load())
+	}
+	if _, err := c.Me(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	current.Store("token-v2")
+	if _, err := c.Me(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(seenAuth, []string{"Bearer token-v1", "Bearer token-v2"}) {
+		t.Fatalf("seen Authorization headers = %v", seenAuth)
+	}
+	current.Store("fail")
+	if _, err := c.Me(t.Context()); err == nil {
+		t.Fatal("TokenSource error did not fail closed")
+	}
+}
+
+func TestBoundedRetryAfterOnGETAndIdempotent429Mutation(t *testing.T) {
+	t.Run("GET retries 429 and 503 with Retry-After", func(t *testing.T) {
+		var attempts int
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			attempts++
+			if attempts == 1 {
+				out := resp(429, problem(hostv1.ProblemRateLimited, 429, ""))
+				out.Header.Set("Content-Type", "application/problem+json")
+				out.Header.Set("Retry-After", "0")
+				return out, nil
+			}
+			if attempts == 2 {
+				out := resp(503, problem(hostv1.ProblemTemporarilyUnavailable, 503, ""))
+				out.Header.Set("Content-Type", "application/problem+json")
+				out.Header.Set("Retry-After", "0")
+				return out, nil
+			}
+			return resp(200, principal), nil
+		})
+		c := hostv1.New(origin, token, &http.Client{Transport: rt}, hostv1.Options{MaxRetries: 3})
+		if _, err := c.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		me, err := c.Me(t.Context())
+		if err != nil || me.Principal != "org-1" || attempts != 3 {
+			t.Fatalf("GET retry result: me=%+v err=%v attempts=%d", me, err, attempts)
+		}
+	})
+
+	t.Run("mutation retries 429 reusing exact Idempotency-Key but does not retry 503", func(t *testing.T) {
+		var keys []string
+		var postAttempts int
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			postAttempts++
+			keys = append(keys, r.Header.Get("Idempotency-Key"))
+			if postAttempts == 1 {
+				out := resp(429, problem(hostv1.ProblemRateLimited, 429, ""))
+				out.Header.Set("Content-Type", "application/problem+json")
+				out.Header.Set("Retry-After", "0")
+				return out, nil
+			}
+			return resp(202, operation("create", 1, "pending", false, "none", "")), nil
+		})
+		c := hostv1.New(origin, token, &http.Client{Transport: rt}, hostv1.Options{MaxRetries: 2})
+		if _, err := c.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		op, err := c.CreateResource(t.Context(), hostv1.CreateResourceRequest{
+			IdempotencyKey: key, Form: form, Name: "widget", Spec: map[string]any{"size": 1},
+		})
+		if err != nil || op.ID != "op-1" || postAttempts != 2 {
+			t.Fatalf("429 create retry: op=%+v err=%v attempts=%d", op, err, postAttempts)
+		}
+		if len(keys) != 2 || keys[0] != key || keys[1] != key {
+			t.Fatalf("429 retry keys = %v, want exact reuse of %q", keys, key)
+		}
+
+		// 503 on mutation must NOT be retried inside hostv1.Client.
+		var delAttempts int
+		rt503 := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			delAttempts++
+			out := resp(503, problem(hostv1.ProblemTemporarilyUnavailable, 503, ""))
+			out.Header.Set("Content-Type", "application/problem+json")
+			out.Header.Set("Retry-After", "0")
+			return out, nil
+		})
+		c503 := hostv1.New(origin, token, &http.Client{Transport: rt503}, hostv1.Options{MaxRetries: 3})
+		if _, err := c503.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c503.DeleteResource(t.Context(), "res-1", hostv1.DeleteResourceRequest{IdempotencyKey: key, ExpectedGeneration: 1}); !hostv1.IsTemporarilyUnavailable(err) || delAttempts != 1 {
+			t.Fatalf("503 delete must not retry: err=%v attempts=%d", err, delAttempts)
+		}
+	})
+
+	t.Run("excessive Retry-After does not wait or retry", func(t *testing.T) {
+		var attempts int
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == hostv1.DiscoveryPath {
+				return resp(200, discovery), nil
+			}
+			attempts++
+			out := resp(429, problem(hostv1.ProblemRateLimited, 429, ""))
+			out.Header.Set("Content-Type", "application/problem+json")
+			out.Header.Set("Retry-After", "120")
+			return out, nil
+		})
+		c := hostv1.New(origin, token, &http.Client{Transport: rt}, hostv1.Options{MaxRetries: 3, MaxRetryAfter: 5 * time.Second})
+		if _, err := c.Discover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Me(t.Context()); !hostv1.IsRateLimited(err) || attempts != 1 {
+			t.Fatalf("excessive Retry-After should stop immediately: err=%v attempts=%d", err, attempts)
+		}
 	})
 }

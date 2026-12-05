@@ -13,6 +13,15 @@ const (
 
 type Options struct {
 	AllowInsecureLoopback bool
+	// TokenSource, when set, is called before each authenticated request to obtain
+	// the current Bearer token (for example, re-reading a rotated token file).
+	TokenSource func() (string, error)
+	// MaxRetries enables bounded retries for 429/503 on idempotent GETs and 429 on
+	// idempotency-keyed mutations (reusing the exact Idempotency-Key). Zero disables retries.
+	MaxRetries int
+	// MaxRetryAfter caps the longest Retry-After delay the client will wait before retrying.
+	// Defaults to 30s when MaxRetries > 0.
+	MaxRetryAfter time.Duration
 }
 
 type Discovery struct {
@@ -43,7 +52,7 @@ type Limits struct {
 
 type PrincipalInfo struct {
 	Principal string  `json:"principal" wire:"nonempty"`
-	Label     *string `json:"label,omitempty" wire:"nullable"`
+	Label     *string `json:"label" wire:"nullable"`
 	Actor     *string `json:"actor,omitempty" wire:"nullable"`
 	SessionID *string `json:"sessionId,omitempty" wire:"nullable,id"`
 }

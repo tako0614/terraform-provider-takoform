@@ -48,7 +48,7 @@ func validDNSName(name string) bool {
 	return true
 }
 
-func publicFetchHost(input string) bool {
+func validFetchHost(input string) bool {
 	name, err := urlIDNA.ToASCII(input)
 	name = strings.TrimSuffix(name, ".")
 	if err != nil || !validDNSName(name) {
@@ -56,11 +56,6 @@ func publicFetchHost(input string) bool {
 	}
 	if isURLIPv4Spelling(name) {
 		return false
-	}
-	for _, suffix := range []string{"localhost", "local", "internal", "localdomain", "lan", "home.arpa"} {
-		if name == suffix || strings.HasSuffix(name, "."+suffix) {
-			return false
-		}
 	}
 	return true
 }
@@ -72,8 +67,9 @@ func isURLIPv4Spelling(name string) bool {
 	return ipv4NumericEnding.MatchString(lastLabel)
 }
 
-// validArtifactURL validates the authority as a public HTTPS origin. The
-// caller preserves the exact input URL, including its path and spelling.
+// validArtifactURL validates the authority as a DNS HTTPS origin without IP
+// literals, credentials, query, or fragment. The caller preserves the exact
+// input URL, including its path and spelling.
 func validArtifactURL(input string) bool {
 	const prefix = "https://"
 	if len(input) < len(prefix) || !strings.EqualFold(input[:len(prefix)], prefix) || strings.ContainsAny(input, "?#\\") {
@@ -88,12 +84,15 @@ func validArtifactURL(input string) bool {
 	if authority == "" || strings.Contains(authority, "@") {
 		return false
 	}
-	host, port, _ := strings.Cut(authority, ":")
-	if port != "" {
+	host, port, hasPort := strings.Cut(authority, ":")
+	if hasPort {
+		if port == "" || port[0] == '0' {
+			return false
+		}
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return false
 		}
 	}
 	decodedHost, err := url.PathUnescape(host)
-	return err == nil && utf8.ValidString(decodedHost) && publicFetchHost(decodedHost)
+	return err == nil && utf8.ValidString(decodedHost) && validFetchHost(decodedHost)
 }

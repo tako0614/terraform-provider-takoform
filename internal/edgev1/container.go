@@ -25,7 +25,7 @@ func normalizeContainerSpec(spec map[string]any) (map[string]any, error) {
 
 	image, err := stringValue(spec["image"], 1, 512, "image")
 	if err != nil || !validContainerImage(image) {
-		return nil, errors.New("image must be a digest-pinned OCI reference with an explicit public registry")
+		return nil, errors.New("image must be a digest-pinned OCI reference with an explicit registry")
 	}
 	port, err := integer(spec["httpPort"], 1, 65535, "httpPort")
 	if err != nil {
@@ -101,12 +101,12 @@ func validContainerImage(image string) bool {
 	if strings.HasSuffix(registry, ".") {
 		return false
 	}
-	if !publicFetchHost(registry) {
+	if registry != "localhost" && !validFetchHost(registry) {
 		return false
 	}
 	if port != "" {
 		n, err := strconv.Atoi(port)
-		if err != nil || n > 65535 {
+		if err != nil || n < 1 || n > 65535 {
 			return false
 		}
 	}

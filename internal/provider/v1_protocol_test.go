@@ -80,12 +80,18 @@ func TestV1ProtocolSchemaAndReplacement(t *testing.T) {
 			}
 			config := dynamic(proposed.Raw)
 			reference := tftypes.NewValue(tftypes.String, "recovered-client-reference")
-			for _, value := range []*tftypes.Value{&prior.Raw, &proposed.Raw} {
+			for idx, value := range []*tftypes.Value{&prior.Raw, &proposed.Raw} {
 				var fields map[string]tftypes.Value
 				if err := value.As(&fields); err != nil {
 					t.Fatal(err)
 				}
+				fields["id"] = tftypes.NewValue(tftypes.String, "uid-1")
 				fields["client_reference"] = reference
+				if idx == 0 {
+					fields["generation"] = tftypes.NewValue(tftypes.Number, 1)
+					fields["confirmed_generation"] = tftypes.NewValue(tftypes.Number, 1)
+					fields["phase"] = tftypes.NewValue(tftypes.String, "idle")
+				}
 				*value = tftypes.NewValue(value.Type(), fields)
 			}
 			result, err := server.PlanResourceChange(ctx, &tfprotov6.PlanResourceChangeRequest{
@@ -123,14 +129,16 @@ func testV1ProtocolCreateRecovery(t *testing.T, scenario string) {
 		form = edgev1.ModuleWorkerURL
 	)
 	var creates, operationLookups int
-	var reference string
+	var reference, firstKey string
 	op := func(status, effect string) string {
-		opReference := reference
+		// Real Takoform v1 / Takoserver Operations omit clientReference; only
+		// inject a conflicting one to verify explicit mismatch rejection.
+		extra := ""
 		if scenario == "wrong operation reference" {
-			opReference = "another-reference"
+			extra = `,"clientReference":"another-reference"`
 		}
-		return fmt.Sprintf(`{"id":"create-op","resourceUid":%q,"clientReference":%q,"action":"create","generation":1,"status":%q,"reconciling":false,"effect":%q,"createdAt":%q,"updatedAt":%q}`,
-			id, opReference, status, effect, time, time)
+		return fmt.Sprintf(`{"id":"create-op","resourceUid":%q,"action":"create","generation":1,"status":%q,"reconciling":false,"effect":%q,"createdAt":%q,"updatedAt":%q%s}`,
+			id, status, effect, time, time, extra)
 	}
 	client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.Method + " " + req.URL.Path {
@@ -140,8 +148,8 @@ func testV1ProtocolCreateRecovery(t *testing.T, scenario string) {
 			return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"form":%q,"update":true,"privateInputs":false,"interfaces":[]}],"nextCursor":null}`, form)), nil
 		case "GET /api/operations":
 			operationLookups++
-			if creates != 1 || reference == "" || req.URL.Query().Get("clientReference") != reference {
-				t.Errorf("unexpected Operation recovery before or unrelated to Create: %s", req.URL.RawQuery)
+			if creates != 2 || reference == "" || req.URL.Query().Get("clientReference") != reference {
+				t.Errorf("unexpected Operation recovery before replay or unrelated to Create: creates=%d query=%s", creates, req.URL.RawQuery)
 			}
 			return v1HTTPResponse(http.StatusOK, `{"items":[`+op("pending", "none")+`],"nextCursor":null}`), nil
 		case "POST /api/resources":
@@ -151,15 +159,22 @@ func testV1ProtocolCreateRecovery(t *testing.T, scenario string) {
 				t.Errorf("create request missing reference: %v", err)
 				return nil, errors.New("missing clientReference")
 			}
-			reference = *input.ClientReference
 			key := req.Header.Get("Idempotency-Key")
-			for _, id := range []string{reference, key} {
-				if parsed, err := uuid.Parse(id); err != nil || parsed.Version() != 4 || parsed.String() != id {
-					t.Errorf("expected a random UUID, got %q", id)
+			if creates == 1 {
+				reference = *input.ClientReference
+				firstKey = key
+				for _, id := range []string{reference, key} {
+					if parsed, err := uuid.Parse(id); err != nil || parsed.Version() != 4 || parsed.String() != id {
+						t.Errorf("expected a random UUID, got %q", id)
+					}
 				}
-			}
-			if key == reference {
-				t.Error("create reused the same UUID for the idempotency key and reference")
+				if key == reference {
+					t.Error("create reused the same UUID for the idempotency key and reference")
+				}
+			} else {
+				if key != firstKey || *input.ClientReference != reference {
+					t.Errorf("create replay changed identity: key=%q want %q, ref=%q want %q", key, firstKey, *input.ClientReference, reference)
+				}
 			}
 			if scenario != "transport" {
 				return v1HTTPResponse(http.StatusBadGateway, ""), nil
@@ -219,7 +234,7 @@ func testV1ProtocolCreateRecovery(t *testing.T, scenario string) {
 		TypeName: r.def.typeName, PriorState: prior, PlannedState: plan.PlannedState, Config: dynamic(config),
 	}
 	result, err := server.ApplyResourceChange(ctx, request)
-	if creates != 1 || operationLookups != 1 {
+	if creates != 2 || operationLookups != 1 {
 		t.Fatalf("requests after recovery = %d creates, %d operation lookups", creates, operationLookups)
 	}
 	if strings.HasPrefix(scenario, "wrong ") {
@@ -381,4 +396,193 @@ func TestV1FencedSpecUpdateAndBilling(t *testing.T) {
 	if specWrites != 1 || polls != 1 || billingWrites != 2 {
 		t.Fatalf("mutation requests = %d spec updates, %d polls, %d billing updates", specWrites, polls, billingWrites)
 	}
+}
+
+func TestV1CreateRealWireCrashRecovery(t *testing.T) {
+	const now = "2026-12-04T10:00:00Z"
+
+	t.Run("idempotent replay recovers caller reference and privateInputs with exact Idempotency-Key", func(t *testing.T) {
+		const (
+			form   = edgev1.ContainerURL
+			uid    = "container-replayed"
+			secret = "super-secret-value"
+		)
+		var creates int
+		var keys []string
+		spec := map[string]any{
+			"image": "ghcr.io/example/app@sha256:" + strings.Repeat("a", 64), "httpPort": 8080,
+			"healthPath": "/health", "workloadRevision": "r1",
+			"environment": map[string]any{}, "requiredSensitiveVars": []any{"API_KEY"}, "outboundInternet": false,
+		}
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "GET /api/forms":
+				return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"form":%q,"update":true,"privateInputs":true,"interfaces":[]}],"nextCursor":null}`, form)), nil
+			case "POST /api/resources":
+				creates++
+				keys = append(keys, req.Header.Get("Idempotency-Key"))
+				var body hostv1.CreateResourceRequest
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Fatalf("decode create body: %v", err)
+				}
+				if body.ClientReference == nil || *body.ClientReference != "caller-ref-1" {
+					t.Errorf("clientReference = %v, want caller-ref-1", body.ClientReference)
+				}
+				if body.PrivateInputs == nil || (*body.PrivateInputs)["API_KEY"] != secret {
+					t.Errorf("privateInputs missing on attempt %d", creates)
+				}
+				if creates == 1 {
+					return nil, errors.New("connection reset after host committed")
+				}
+				// Real-wire Operation omits clientReference.
+				return v1HTTPResponse(http.StatusAccepted, fmt.Sprintf(`{"id":"create-op","resourceUid":%q,"action":"create","generation":1,"status":"pending","reconciling":false,"effect":"none","createdAt":%q,"updatedAt":%q}`, uid, now, now)), nil
+			case "GET /api/operations/create-op":
+				return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"id":"create-op","resourceUid":%q,"action":"create","generation":1,"status":"succeeded","reconciling":false,"effect":"complete","createdAt":%q,"updatedAt":%q}`, uid, now, now)), nil
+			case "GET /api/resources/" + uid:
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, hostv1.Resource{
+					UID: uid, Form: form, Name: "my-container", ClientReference: ptrV1String("caller-ref-1"),
+					Generation: 1, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: spec},
+					Phase: "idle", Spec: spec, Observed: map[string]any{}, Output: map[string]any{},
+					LastOperation: "create-op", CreatedAt: now,
+				})), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		data := v1ConfiguredDataForTest(t, client)
+		data.discovery.PrivateInputs = true
+		data.runtimeInputNonce = "AAAAAAAAAAAAAAAAAAAAAA"
+		data.runtimeInputs = map[string]string{"API_KEY": secret}
+		r, schema := v1ResourceForTest(t, data, form)
+		plan := v1PlanWithReferenceForTest(t, schema, "my-container", "caller-ref-1")
+		specVal, err := v1StateSpec(t.Context(), r.def, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := plan.SetAttribute(t.Context(), path.Root("spec"), specVal); d.HasError() {
+			t.Fatal(d)
+		}
+		var resp resource.CreateResponse
+		r.Create(t.Context(), resource.CreateRequest{Plan: plan}, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatalf("idempotent replay failed: %v", resp.Diagnostics)
+		}
+		if creates != 2 || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+			t.Fatalf("replay attempts=%d keys=%v, want 2 with identical Idempotency-Key", creates, keys)
+		}
+		if got := v1StringValue(t.Context(), resp.State, "id", &resp.Diagnostics).ValueString(); got != uid {
+			t.Fatalf("state id = %q, want %q", got, uid)
+		}
+		if got := v1StringValue(t.Context(), resp.State, "private_input_nonce", &resp.Diagnostics).ValueString(); got != data.runtimeInputNonce {
+			t.Fatalf("private_input_nonce = %q, want %q", got, data.runtimeInputNonce)
+		}
+		if strings.Contains(resp.State.Raw.String(), secret) {
+			t.Fatal("secret leaked into state")
+		}
+	})
+
+	t.Run("slow recovered create preserves verified UID when waitForOperation fails", func(t *testing.T) {
+		const (
+			form = edgev1.ModuleWorkerURL
+			uid  = "slow-recovered-uid"
+		)
+		var ref string
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "GET /api/forms":
+				return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"form":%q,"update":true,"privateInputs":false,"interfaces":[]}],"nextCursor":null}`, form)), nil
+			case "POST /api/resources":
+				var input hostv1.CreateResourceRequest
+				_ = json.NewDecoder(req.Body).Decode(&input)
+				if input.ClientReference != nil {
+					ref = *input.ClientReference
+				}
+				return v1HTTPResponse(http.StatusBadGateway, ""), nil
+			case "GET /api/operations":
+				// Real-wire Operation omits clientReference.
+				return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"id":"slow-op","resourceUid":%q,"action":"create","generation":1,"status":"pending","reconciling":false,"effect":"none","createdAt":%q,"updatedAt":%q}],"nextCursor":null}`, uid, now, now)), nil
+			case "GET /api/operations/slow-op":
+				// Non-transient error causes waitForOperation to fail with waitErr != nil.
+				return v1HTTPResponse(http.StatusInternalServerError, ""), nil
+			case "GET /api/resources/" + uid:
+				return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"uid":%q,"form":%q,"name":"slow-worker","clientReference":%q,"generation":1,"confirmed":null,"observedAt":null,"phase":"pending","spec":{},"observed":{},"output":{},"lastOperation":"slow-op","lastError":null,"createdAt":%q}`, uid, form, ref, now)), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		data := v1ConfiguredDataForTest(t, client)
+		r, schema := v1ResourceForTest(t, data, form)
+		plan := v1PlanForTest(t, schema, "slow-worker")
+		var resp resource.CreateResponse
+		r.Create(t.Context(), resource.CreateRequest{Plan: plan}, &resp)
+		if !resp.Diagnostics.HasError() {
+			t.Fatal("expected diagnostic for unconfirmed recovered create")
+		}
+		var diags = resp.Diagnostics
+		if resp.State.Raw.IsNull() {
+			t.Fatalf("slow recovered create dropped verified UID; diagnostics=%v", diags)
+		}
+		if got := v1StringValue(t.Context(), resp.State, "id", &resp.Diagnostics).ValueString(); got != uid {
+			t.Fatalf("preserved UID = %q, want %q", got, uid)
+		}
+	})
+
+	t.Run("direct failed create with effect=none keeps UID on transient 503 GetResource and clears on typed 404", func(t *testing.T) {
+		const (
+			form = edgev1.ModuleWorkerURL
+			uid  = "failed-none-uid"
+		)
+		for _, tc := range []struct {
+			name     string
+			status   int
+			body     string
+			wantKeep bool
+		}{
+			{name: "transient 503 preserves UID", status: http.StatusServiceUnavailable, body: `{"type":"https://takoform.com/v1/problems/temporarily-unavailable","title":"Unavailable","status":503}`, wantKeep: true},
+			{name: "typed 404 clears state", status: http.StatusNotFound, body: `{"type":"https://takoform.com/v1/problems/not-found","title":"Not found","status":404}`, wantKeep: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.Method + " " + req.URL.Path {
+					case "GET " + hostv1.DiscoveryPath:
+						return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+					case "GET /api/forms":
+						return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"items":[{"form":%q,"update":true,"privateInputs":false,"interfaces":[]}],"nextCursor":null}`, form)), nil
+					case "POST /api/resources":
+						return v1HTTPResponse(http.StatusOK, fmt.Sprintf(`{"id":"fail-op","resourceUid":%q,"action":"create","generation":1,"status":"failed","reconciling":false,"effect":"none","createdAt":%q,"updatedAt":%q,"error":{"code":"execution_failed","message":"failed before effect"}}`, uid, now, now)), nil
+					case "GET /api/resources/" + uid:
+						out := v1HTTPResponse(tc.status, tc.body)
+						out.Header.Set("Content-Type", "application/problem+json")
+						return out, nil
+					default:
+						t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+						return nil, nil
+					}
+				})}
+				data := v1ConfiguredDataForTest(t, client)
+				r, schema := v1ResourceForTest(t, data, form)
+				plan := v1PlanForTest(t, schema, "fail-worker")
+				var resp resource.CreateResponse
+				r.Create(t.Context(), resource.CreateRequest{Plan: plan}, &resp)
+				if !resp.Diagnostics.HasError() {
+					t.Fatal("failed create returned no diagnostic")
+				}
+				kept := !resp.State.Raw.IsNull()
+				if kept != tc.wantKeep {
+					t.Fatalf("state kept=%t, want %t; diagnostics=%v", kept, tc.wantKeep, resp.Diagnostics)
+				}
+				if tc.wantKeep {
+					if got := v1StringValue(t.Context(), resp.State, "id", &resp.Diagnostics).ValueString(); got != uid {
+						t.Fatalf("kept UID = %q, want %q", got, uid)
+					}
+				}
+			})
+		}
+	})
 }

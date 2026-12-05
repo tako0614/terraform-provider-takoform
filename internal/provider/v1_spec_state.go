@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"reflect"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -15,11 +14,88 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/tako0614/terraform-provider-takoform/internal/edgev1"
 	"github.com/tako0614/terraform-provider-takoform/internal/hostv1"
 	"github.com/tako0614/terraform-provider-takoform/internal/jsonv2"
 )
+
+var (
+	_ basetypes.StringTypable                    = v1HostnameSemanticStringType{}
+	_ basetypes.StringValuableWithSemanticEquals = v1HostnameSemanticStringValue{}
+)
+
+// v1HostnameSemanticStringType preserves the user's authored hostname spelling
+// (case and optional root dot) while comparing via CanonicalCustomDomainHostname.
+type v1HostnameSemanticStringType struct{ basetypes.StringType }
+
+func (t v1HostnameSemanticStringType) Equal(other attr.Type) bool {
+	otherType, ok := other.(v1HostnameSemanticStringType)
+	return ok && t.StringType.Equal(otherType.StringType)
+}
+
+func (v1HostnameSemanticStringType) String() string { return "v1HostnameSemanticStringType" }
+
+func (t v1HostnameSemanticStringType) ValueFromString(_ context.Context, value basetypes.StringValue) (basetypes.StringValuable, diag.Diagnostics) {
+	return v1HostnameSemanticStringValue{StringValue: value}, nil
+}
+
+func (t v1HostnameSemanticStringType) ValueFromTerraform(ctx context.Context, value tftypes.Value) (attr.Value, error) {
+	base, err := t.StringType.ValueFromTerraform(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	stringValue, ok := base.(basetypes.StringValue)
+	if !ok {
+		return nil, fmt.Errorf("unexpected Terraform value type %T; want basetypes.StringValue", base)
+	}
+	converted, diags := t.ValueFromString(ctx, stringValue)
+	if diags.HasError() {
+		return nil, fmt.Errorf("unexpected error converting StringValue to semantic hostname string: %v", diags)
+	}
+	return converted, nil
+}
+
+func (v1HostnameSemanticStringType) ValueType(context.Context) attr.Value {
+	return v1HostnameSemanticStringValue{}
+}
+
+type v1HostnameSemanticStringValue struct{ basetypes.StringValue }
+
+func (v v1HostnameSemanticStringValue) Equal(other attr.Value) bool {
+	otherValue, ok := other.(v1HostnameSemanticStringValue)
+	return ok && v.StringValue.Equal(otherValue.StringValue)
+}
+
+func (v v1HostnameSemanticStringValue) Type(context.Context) attr.Type {
+	return v1HostnameSemanticStringType{}
+}
+
+func (v v1HostnameSemanticStringValue) StringSemanticEquals(_ context.Context, other basetypes.StringValuable) (bool, diag.Diagnostics) {
+	otherValue, ok := other.(v1HostnameSemanticStringValue)
+	if !ok {
+		var diags diag.Diagnostics
+		diags.AddError("Invalid hostname comparison", "Terraform supplied an unexpected value type for custom domain hostname comparison.")
+		return false, diags
+	}
+	if v.IsNull() || v.IsUnknown() || otherValue.IsNull() || otherValue.IsUnknown() {
+		return v.IsNull() && otherValue.IsNull() || v.IsUnknown() && otherValue.IsUnknown(), nil
+	}
+	left, leftOK := edgev1.CanonicalCustomDomainHostname(v.ValueString())
+	right, rightOK := edgev1.CanonicalCustomDomainHostname(otherValue.ValueString())
+	if !leftOK || !rightOK {
+		return false, nil
+	}
+	return left == right, nil
+}
+
+func v1Null(t attr.Type) attr.Value {
+	if _, ok := t.(v1HostnameSemanticStringType); ok {
+		return v1HostnameSemanticStringValue{StringValue: types.StringNull()}
+	}
+	return v2Null(t)
+}
 
 func v1SpecFromPlan(ctx context.Context, plan tfsdk.Plan, def v1FormDef) (map[string]any, error) {
 	if def.spec == nil {
@@ -209,7 +285,7 @@ func v1ObjectFromWire(ctx context.Context, attrs map[string]schema.Attribute, wi
 		attrTypes[name] = attribute.GetType()
 		item, exists := wire[v2WireName(name)]
 		if !exists {
-			values[name] = v2Null(attribute.GetType())
+			values[name] = v1Null(attribute.GetType())
 			continue
 		}
 		if name == "vars_json" {
@@ -217,7 +293,11 @@ func v1ObjectFromWire(ctx context.Context, attrs map[string]schema.Attribute, wi
 			if err != nil {
 				return types.Object{}, err
 			}
-			values[name] = types.StringValue(string(encoded))
+			customValue, diags := (v2JSONSemanticStringType{}).ValueFromString(ctx, types.StringValue(string(encoded)))
+			if diags.HasError() {
+				return types.Object{}, errors.New("Host vars_json cannot enter typed state")
+			}
+			values[name] = customValue
 			continue
 		}
 		value, err := v2ValueFromWire(ctx, attribute, item)
@@ -272,25 +352,22 @@ func v1WriteResource(ctx context.Context, state *tfsdk.State, def v1FormDef, rec
 		diags.AddError("Invalid Host Resource output", "Host output is not strict JSON; state was not adopted")
 		return
 	}
-	var endpointURL, hostname types.String
+	endpointURL, hostname := types.StringNull(), types.StringNull()
 	addressForm := def.form == edgev1.WorkerEndpointURL || def.form == edgev1.WorkerCustomDomainURL
-	if rawValue, present := record.Output["url"]; addressForm && present {
-		raw, ok := rawValue.(string)
-		parsed, parseErr := url.Parse(raw)
-		if !ok || parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			diags.AddError("Invalid Host address output", "Expected a canonical HTTPS URL; state was not adopted")
-			return
+	if addressForm {
+		rawURL, hasURL := record.Output["url"]
+		rawHost, hasHost := record.Output["hostname"]
+		if hasURL || hasHost {
+			name, hostOK := rawHost.(string)
+			canonical, canonicalOK := edgev1.CanonicalCustomDomainHostname(name)
+			urlStr, urlOK := rawURL.(string)
+			if !hasHost || !hasURL || !hostOK || !canonicalOK || name != canonical || !urlOK || urlStr != "https://"+name+"/" {
+				diags.AddError("Invalid Host address output", "Expected a canonical hostname and matching HTTPS URL https://<hostname>/; state was not adopted")
+				return
+			}
+			hostname = types.StringValue(name)
+			endpointURL = types.StringValue(urlStr)
 		}
-		endpointURL = types.StringValue(raw)
-	}
-	if raw, present := record.Output["hostname"]; def.form == edgev1.WorkerCustomDomainURL && present {
-		name, _ := raw.(string)
-		canonical, ok := edgev1.CanonicalCustomDomainHostname(name)
-		if !ok || name != canonical {
-			diags.AddError("Invalid Host custom domain output", "Expected a canonical hostname; state was not adopted")
-			return
-		}
-		hostname = types.StringValue(name)
 	}
 
 	var confirmed types.Int64
@@ -347,6 +424,7 @@ func v1WriteResource(ctx context.Context, state *tfsdk.State, def v1FormDef, rec
 		writeDiags.Append(candidate.SetAttribute(ctx, path.Root("spec"), spec)...)
 	}
 	if def.form == edgev1.WorkerEndpointURL {
+		setString("hostname", hostname)
 		setString("endpoint_url", endpointURL)
 	}
 	if def.form == edgev1.WorkerCustomDomainURL {

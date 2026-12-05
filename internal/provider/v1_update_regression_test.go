@@ -1,11 +1,15 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -328,5 +332,322 @@ func TestV1StandaloneBillingReturnedMismatchSavesHostState(t *testing.T) {
 	}
 	if got := v1ReadBilling(ctx, response.State, &response.Diagnostics).allowance; got != allowance {
 		t.Fatalf("saved returned allowance=%q, want %q", got, allowance)
+	}
+}
+
+func TestV1ContainerShrinkSensitiveVarsToSubsetSucceedsWithoutRuntimeInputs(t *testing.T) {
+	const (
+		form = edgev1.ContainerURL
+		now  = "2026-12-04T10:00:00Z"
+	)
+	oldSpec := map[string]any{
+		"image": "ghcr.io/example/app@sha256:" + strings.Repeat("a", 64), "httpPort": 8080,
+		"healthPath": "/health", "workloadRevision": "r1",
+		"environment": map[string]any{}, "requiredSensitiveVars": []any{"KEY_A", "KEY_B"}, "outboundInternet": false,
+	}
+	nextSpec := map[string]any{
+		"image": "ghcr.io/example/app@sha256:" + strings.Repeat("a", 64), "httpPort": 8080,
+		"healthPath": "/health", "workloadRevision": "r2",
+		"environment": map[string]any{}, "requiredSensitiveVars": []any{"KEY_A"}, "outboundInternet": false,
+	}
+	record := hostv1.Resource{
+		UID: "c-1", Name: "app", Form: form, Generation: 1, Phase: "idle",
+		Spec: oldSpec, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: oldSpec},
+		Observed: map[string]any{}, Output: map[string]any{}, LastOperation: "op-1", CreatedAt: now,
+	}
+	var puts int
+	client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.Method + " " + req.URL.Path {
+		case "GET " + hostv1.DiscoveryPath:
+			return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+		case "PUT /api/resources/c-1":
+			puts++
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasPrivate := body["privateInputs"]; hasPrivate {
+				t.Error("subset shrink unexpectedly sent privateInputs")
+			}
+			return v1HTTPResponse(http.StatusOK, mustV1JSON(t, hostv1.Operation{
+				ID: "op-2", ResourceUID: "c-1", Action: "update", Generation: 2,
+				Status: "succeeded", Reconciling: false, Effect: "complete", CreatedAt: now, UpdatedAt: now,
+			})), nil
+		case "GET /api/resources/c-1":
+			record.Generation = 2
+			record.Spec = nextSpec
+			record.Confirmed = &hostv1.ConfirmedState{Generation: 2, Spec: nextSpec}
+			record.LastOperation = "op-2"
+			return v1HTTPResponse(http.StatusOK, mustV1JSON(t, record)), nil
+		default:
+			t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+			return nil, nil
+		}
+	})}
+	// No runtime_input_nonce and no runtime_inputs on provider!
+	data := v1ConfiguredDataForTest(t, client)
+	r, schema := v1ResourceForTest(t, data, form)
+	ctx := t.Context()
+	state := tfsdk.State{Schema: schema.Schema, Raw: v1RawResource(t, schema, nil)}
+	var initDiags diag.Diagnostics
+	if !r.writeCheckedResource(ctx, &state, record, &initDiags) {
+		t.Fatal(initDiags)
+	}
+	if d := state.SetAttribute(ctx, path.Root("private_input_nonce"), types.StringValue("nonce-1")); d.HasError() {
+		t.Fatal(d)
+	}
+	plan := tfsdk.Plan{Schema: state.Schema, Raw: state.Raw}
+	nextVal, err := v1StateSpec(ctx, r.def, nextSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := plan.SetAttribute(ctx, path.Root("spec"), nextVal); d.HasError() {
+		t.Fatal(d)
+	}
+	var resp resource.UpdateResponse
+	r.Update(ctx, resource.UpdateRequest{State: state, Plan: plan}, &resp)
+	if resp.Diagnostics.HasError() || puts != 1 {
+		t.Fatalf("subset shrink failed: puts=%d diags=%v", puts, resp.Diagnostics)
+	}
+	if got := v1ReadGeneration(ctx, resp.State, &resp.Diagnostics); got != 2 {
+		t.Fatalf("generation = %d, want 2", got)
+	}
+
+	// Adding a brand new var ("KEY_C") without runtime_inputs must still fail closed!
+	addSpec := map[string]any{
+		"image": "ghcr.io/example/app@sha256:" + strings.Repeat("a", 64), "httpPort": 8080,
+		"healthPath": "/health", "workloadRevision": "r3",
+		"environment": map[string]any{}, "requiredSensitiveVars": []any{"KEY_A", "KEY_C"}, "outboundInternet": false,
+	}
+	addVal, err := v1StateSpec(ctx, r.def, addSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addPlan := tfsdk.Plan{Schema: resp.State.Schema, Raw: resp.State.Raw}
+	_ = addPlan.SetAttribute(ctx, path.Root("spec"), addVal)
+	var addResp resource.UpdateResponse
+	r.Update(ctx, resource.UpdateRequest{State: resp.State, Plan: addPlan}, &addResp)
+	if !addResp.Diagnostics.HasError() || puts != 1 {
+		t.Fatalf("adding new sensitive var without runtime_inputs must fail closed: puts=%d diags=%v", puts, addResp.Diagnostics)
+	}
+}
+
+func TestV1WaitForOperationRetriesTransient502504AndTransport(t *testing.T) {
+	const now = "2026-12-04T10:00:00Z"
+	var polls int
+	client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case hostv1.DiscoveryPath:
+			return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+		case "/api/operations/op-1":
+			polls++
+			switch polls {
+			case 1:
+				return v1HTTPResponse(http.StatusBadGateway, ""), nil
+			case 2:
+				return v1HTTPResponse(http.StatusGatewayTimeout, ""), nil
+			case 3:
+				return nil, errors.New("temporary reset by peer")
+			default:
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, hostv1.Operation{
+					ID: "op-1", ResourceUID: "res-1", Action: "update", Generation: 2,
+					Status: "succeeded", Reconciling: false, Effect: "complete", CreatedAt: now, UpdatedAt: now,
+				})), nil
+			}
+		default:
+			t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+			return nil, nil
+		}
+	})}
+	data := v1ConfiguredDataForTest(t, client)
+	r, _ := v1ResourceForTest(t, data, edgev1.ModuleWorkerURL)
+	op, err := r.waitForOperation(t.Context(), hostv1.Operation{
+		ID: "op-1", ResourceUID: "res-1", Action: "update", Generation: 2,
+		Status: "pending", Reconciling: false, Effect: "none", CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil || op.Status != "succeeded" || polls != 4 {
+		t.Fatalf("waitForOperation transient recovery: op=%+v err=%v polls=%d", op, err, polls)
+	}
+}
+
+func TestV1DeleteTimeoutAndFailedMutationMetadataPersistence(t *testing.T) {
+	const (
+		form = edgev1.AtLeastOnceQueueURL
+		now  = "2026-12-04T10:00:00Z"
+	)
+	spec := map[string]any{"messageRetentionSeconds": 3600}
+	baseRecord := hostv1.Resource{
+		UID: "q-1", Name: "queue", Form: form, Generation: 1, Phase: "idle",
+		Spec: spec, Confirmed: &hostv1.ConfirmedState{Generation: 1, Spec: spec},
+		Observed: map[string]any{}, Output: map[string]any{}, LastOperation: "op-1", CreatedAt: now,
+	}
+
+	t.Run("Delete poll failure persists refreshed record when GetResource succeeds", func(t *testing.T) {
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "DELETE /api/resources/q-1":
+				return v1HTTPResponse(http.StatusAccepted, mustV1JSON(t, hostv1.Operation{
+					ID: "del-op", ResourceUID: "q-1", Action: "delete", Generation: 2,
+					Status: "pending", Reconciling: false, Effect: "none", CreatedAt: now, UpdatedAt: now,
+				})), nil
+			case "GET /api/operations/del-op":
+				return v1HTTPResponse(http.StatusInternalServerError, ""), nil
+			case "GET /api/resources/q-1":
+				refreshed := baseRecord
+				refreshed.Generation = 2
+				refreshed.Phase = "deleting"
+				refreshed.LastOperation = "del-op"
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, refreshed)), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		data := v1ConfiguredDataForTest(t, client)
+		r, schema := v1ResourceForTest(t, data, form)
+		ctx := t.Context()
+		state := tfsdk.State{Schema: schema.Schema, Raw: v1RawResource(t, schema, nil)}
+		var initDiags diag.Diagnostics
+		if !r.writeCheckedResource(ctx, &state, baseRecord, &initDiags) {
+			t.Fatal(initDiags)
+		}
+		var resp resource.DeleteResponse
+		r.Delete(ctx, resource.DeleteRequest{State: state}, &resp)
+		if !resp.Diagnostics.HasError() || resp.State.Raw.IsNull() {
+			t.Fatalf("expected error with preserved refreshed state: null=%t diags=%v", resp.State.Raw.IsNull(), resp.Diagnostics)
+		}
+		if got := v1ReadGeneration(ctx, resp.State, &resp.Diagnostics); got != 2 {
+			t.Fatalf("generation = %d, want 2", got)
+		}
+		if got := v1StringValue(ctx, resp.State, "phase", &resp.Diagnostics).ValueString(); got != "deleting" {
+			t.Fatalf("phase = %q, want deleting", got)
+		}
+		if got := v1StringValue(ctx, resp.State, "last_operation", &resp.Diagnostics).ValueString(); got != "del-op" {
+			t.Fatalf("last_operation = %q, want del-op", got)
+		}
+	})
+
+	t.Run("failed Update and Delete set generation, phase=error, and last_operation when GetResource fails", func(t *testing.T) {
+		client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + hostv1.DiscoveryPath:
+				return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+			case "PUT /api/resources/q-1":
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, hostv1.Operation{
+					ID: "upd-fail-op", ResourceUID: "q-1", Action: "update", Generation: 2,
+					Status: "failed", Reconciling: false, Effect: "partial", CreatedAt: now, UpdatedAt: now,
+					Error: &hostv1.OperationError{Code: "execution_failed", Message: "update boom"},
+				})), nil
+			case "DELETE /api/resources/q-1":
+				return v1HTTPResponse(http.StatusOK, mustV1JSON(t, hostv1.Operation{
+					ID: "del-fail-op", ResourceUID: "q-1", Action: "delete", Generation: 3,
+					Status: "failed", Reconciling: false, Effect: "partial", CreatedAt: now, UpdatedAt: now,
+					Error: &hostv1.OperationError{Code: "execution_failed", Message: "delete boom"},
+				})), nil
+			case "GET /api/resources/q-1":
+				return v1HTTPResponse(http.StatusInternalServerError, ""), nil
+			default:
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+		})}
+		data := v1ConfiguredDataForTest(t, client)
+		r, schema := v1ResourceForTest(t, data, form)
+		ctx := t.Context()
+		state := tfsdk.State{Schema: schema.Schema, Raw: v1RawResource(t, schema, nil)}
+		var initDiags diag.Diagnostics
+		if !r.writeCheckedResource(ctx, &state, baseRecord, &initDiags) {
+			t.Fatal(initDiags)
+		}
+		nextVal, _ := v1StateSpec(ctx, r.def, map[string]any{"messageRetentionSeconds": 7200})
+		plan := tfsdk.Plan{Schema: state.Schema, Raw: state.Raw}
+		_ = plan.SetAttribute(ctx, path.Root("spec"), nextVal)
+
+		var updResp resource.UpdateResponse
+		r.Update(ctx, resource.UpdateRequest{State: state, Plan: plan}, &updResp)
+		if !updResp.Diagnostics.HasError() {
+			t.Fatal("expected failed Update error")
+		}
+		if got := v1ReadGeneration(ctx, updResp.State, &updResp.Diagnostics); got != 2 {
+			t.Fatalf("failed Update generation = %d, want 2", got)
+		}
+		if got := v1StringValue(ctx, updResp.State, "phase", &updResp.Diagnostics).ValueString(); got != "error" {
+			t.Fatalf("failed Update phase = %q, want error", got)
+		}
+		if got := v1StringValue(ctx, updResp.State, "last_operation", &updResp.Diagnostics).ValueString(); got != "upd-fail-op" {
+			t.Fatalf("failed Update last_operation = %q, want upd-fail-op", got)
+		}
+
+		var delResp resource.DeleteResponse
+		r.Delete(ctx, resource.DeleteRequest{State: updResp.State}, &delResp)
+		if !delResp.Diagnostics.HasError() {
+			t.Fatal("expected failed Delete error")
+		}
+		if got := v1ReadGeneration(ctx, delResp.State, &delResp.Diagnostics); got != 3 {
+			t.Fatalf("failed Delete generation = %d, want 3", got)
+		}
+		if got := v1StringValue(ctx, delResp.State, "phase", &delResp.Diagnostics).ValueString(); got != "error" {
+			t.Fatalf("failed Delete phase = %q, want error", got)
+		}
+		if got := v1StringValue(ctx, delResp.State, "last_operation", &delResp.Diagnostics).ValueString(); got != "del-fail-op" {
+			t.Fatalf("failed Delete last_operation = %q, want del-fail-op", got)
+		}
+	})
+}
+
+func TestV1SingleFlightPanicCleansUpAndUnblocksWaiters(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releasePanic := make(chan struct{})
+	var offeringAttempts int
+	client := &http.Client{Transport: v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case hostv1.DiscoveryPath:
+			return v1HTTPResponse(http.StatusOK, v1TestDiscovery), nil
+		case "/api/offerings/plan-1/revisions/rev-1":
+			offeringAttempts++
+			if offeringAttempts == 1 {
+				close(firstStarted)
+				<-releasePanic
+				panic("simulated transport panic")
+			}
+			return v1HTTPResponse(http.StatusOK, `{"id":"plan-1","revision":"rev-1","form":"`+edgev1.ModuleWorkerURL+`","pricing":"free","asset":"USD","taxMode":"exclusive","billingPrecision":2,"components":[],"acceptedMethods":[],"exitGraceSeconds":30,"termsUrl":"https://host.example/terms"}`), nil
+		default:
+			return v1HTTPResponse(http.StatusNotFound, `{}`), nil
+		}
+	})}
+	data := v1ConfiguredDataForTest(t, client)
+
+	var wg sync.WaitGroup
+	panicCaught := make(chan any, 1)
+	waiterErr := make(chan error, 1)
+
+	wg.Go(func() {
+		defer func() { panicCaught <- recover() }()
+		_, _ = data.getOfferingRevision(t.Context(), "plan-1", "rev-1")
+	})
+	<-firstStarted
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := data.getOfferingRevision(ctx, "plan-1", "rev-1")
+		waiterErr <- err
+	})
+	// Give the waiter a moment to attach to the in-flight entry.
+	time.Sleep(20 * time.Millisecond)
+	close(releasePanic)
+	wg.Wait()
+
+	if recovered := <-panicCaught; recovered != "simulated transport panic" {
+		t.Fatalf("expected leader panic, got %v", recovered)
+	}
+	if err := <-waiterErr; err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiter should receive abort error rather than deadlocking: %v", err)
+	}
+	// Subsequent call succeeds because the stale flight entry was deleted!
+	offering, err := data.getOfferingRevision(t.Context(), "plan-1", "rev-1")
+	if err != nil || offering.ID != "plan-1" {
+		t.Fatalf("subsequent getOfferingRevision after panic failed: %+v, %v", offering, err)
 	}
 }

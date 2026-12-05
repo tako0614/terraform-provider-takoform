@@ -42,6 +42,9 @@ func parseExactURL(raw string, allowLoopback, requirePath bool) (*url.URL, error
 		return nil, invalid
 	}
 	if u.Scheme == "http" {
+		if effectivePort(u) == "80" && u.Port() != "" {
+			return nil, invalid
+		}
 		return u, nil
 	}
 	host := u.Hostname()
@@ -81,6 +84,9 @@ func parseBrowserURL(raw string, allowLoopback bool) (*url.URL, error) {
 		return nil, invalid
 	}
 	if port := u.Port(); port != "" {
+		if port[0] == '0' {
+			return nil, invalid
+		}
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return nil, invalid
 		}

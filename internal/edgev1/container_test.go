@@ -30,6 +30,17 @@ func TestContainerSpecNormalization(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("normalized Container = %#v, want %#v", got, want)
 	}
+	for _, validImage := range []string{
+		"localhost/app@sha256:" + strings.Repeat("b", 64),
+		"localhost:5000/ns/app:v1@sha256:" + strings.Repeat("c", 64),
+		"registry.local/app@sha256:" + strings.Repeat("a", 64),
+	} {
+		if _, err := NormalizeSpec(ContainerURL, map[string]any{
+			"image": validImage, "httpPort": 8080, "healthPath": "/health", "workloadRevision": "rev-1",
+		}); err != nil {
+			t.Fatalf("rejected valid Container image %q: %v", validImage, err)
+		}
+	}
 }
 
 func TestContainerSpecRejectsInvalidInputs(t *testing.T) {
@@ -44,7 +55,9 @@ func TestContainerSpecRejectsInvalidInputs(t *testing.T) {
 	}{
 		{"unpinned image", "image", "registry.example/app:latest"},
 		{"implicit registry", "image", "app@sha256:" + strings.Repeat("a", 64)},
-		{"local registry", "image", "registry.local/app@sha256:" + strings.Repeat("a", 64)},
+		{"ipv4 registry", "image", "127.0.0.1/app@sha256:" + strings.Repeat("a", 64)},
+		{"localhost zero port", "image", "localhost:0/app@sha256:" + strings.Repeat("a", 64)},
+		{"trailing dot registry", "image", "registry.example./app@sha256:" + strings.Repeat("a", 64)},
 		{"legacy numeric registry", "image", "127.1/app@sha256:" + strings.Repeat("a", 64)},
 		{"invalid port", "image", "registry.example:65536/app@sha256:" + strings.Repeat("a", 64)},
 		{"health query", "healthPath", "/health?ready=1"},
@@ -132,14 +145,19 @@ func TestArtifactURLRequiresPublicHTTPSHost(t *testing.T) {
 		{"http://artifacts.example/build", false},
 		{"https://user@artifacts.example/build", false},
 		{"https://localhost/build", false},
-		{"https://artifact.local/build", false},
-		{"https://artifact.internal/build", false},
+		{"https://artifact.local/build", true},
+		{"https://artifact.internal/build", true},
+		{"https://127.0.0.1/build", false},
+		{"https://[::1]/build", false},
 		{"https://127.1/build", false},
 		{"https://0x7f.1/build", false},
 		{"https://2130706433/build", false},
 		{"https://artifacts.example/build?token=x", false},
 		{"https://artifacts.example/build#fragment", false},
 		{"https://artifacts.example\\@evil.test/path", false},
+		{"https://artifacts.example:0/build", false},
+		{"https://artifacts.example:0443/build", false},
+		{"https://artifacts.example:/build", false},
 		{"https://artifacts.example:65536/build", false},
 	} {
 		if got := validArtifactURL(tc.url); got != tc.ok {

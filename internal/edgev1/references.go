@@ -21,12 +21,9 @@ type referenceRule struct {
 
 func referenceRules(formURL string) []referenceRule {
 	attachedWorker := referenceRule{"worker", ModuleWorkerURL, true, true}
-	worker := referenceRule{"worker", ModuleWorkerURL, true, false}
 	switch formURL {
-	case ActorNamespaceURL, DurableWorkflowURL, WorkerCronTriggerURL:
+	case ActorNamespaceURL, DurableWorkflowURL, WorkerCronTriggerURL, WorkerEndpointURL, WorkerCustomDomainURL:
 		return []referenceRule{attachedWorker}
-	case WorkerEndpointURL, WorkerCustomDomainURL:
-		return []referenceRule{worker}
 	case QueueConsumerURL:
 		return []referenceRule{
 			{"queue", AtLeastOnceQueueURL, true, true},
@@ -45,7 +42,7 @@ func referenceRules(formURL string) []referenceRule {
 		}
 	case WorkerVersionURL:
 		rules := []referenceRule{
-			worker,
+			attachedWorker,
 			{"bundle", WorkerBundleURL, true, false},
 			{"assets.bundle", StaticAssetBundleURL, true, false},
 		}

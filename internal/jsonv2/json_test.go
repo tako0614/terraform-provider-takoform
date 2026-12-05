@@ -95,3 +95,14 @@ func TestMarshalPreservesNumbersAndValidatesEmittedJSON(t *testing.T) {
 		t.Fatal("Marshal() accepted an emitted unpaired surrogate")
 	}
 }
+
+func TestMarshalDoesNotEscapeHTMLCharacters(t *testing.T) {
+	data, err := Marshal(map[string]any{"url": "https://example.test/?a=1&b=2", "expr": "a < b && b > c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"expr":"a < b && b > c","url":"https://example.test/?a=1&b=2"}`
+	if string(data) != want {
+		t.Fatalf("Marshal() = %s, want %s", data, want)
+	}
+}

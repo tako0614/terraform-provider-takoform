@@ -12,7 +12,6 @@ type SettlementDiscovery struct {
 	ReconcileLimitSeconds  int64                  `json:"reconcileLimitSeconds" wire:"positive"`
 	UsageDelayLimitSeconds int64                  `json:"usageDelayLimitSeconds" wire:"positive"`
 	PaymentMethods         []PaymentMethodSupport `json:"paymentMethods"`
-	ExitGraceSeconds       int64                  `json:"exitGraceSeconds,omitempty" wire:"positive"`
 }
 
 type PaymentMethodSupport struct {
@@ -23,7 +22,7 @@ type PaymentMethodSupport struct {
 	MinAmount         DecimalAmount `json:"minAmount" wire:"decimal"`
 	MaxAmount         DecimalAmount `json:"maxAmount" wire:"cap"`
 	SupportsStanding  bool          `json:"supportsStanding"`
-	MaxWindowSeconds  *int64        `json:"maxWindowSeconds" wire:"nullable"`
+	MaxWindowSeconds  *int64        `json:"maxWindowSeconds" wire:"nullable,positive"`
 	SupportsTopUp     bool          `json:"supportsTopUp"`
 	RefundPolicy      string        `json:"refundPolicy" wire:"refundPolicy"`
 	Autonomous        bool          `json:"autonomous"`

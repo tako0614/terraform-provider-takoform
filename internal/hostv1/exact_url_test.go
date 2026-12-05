@@ -24,6 +24,7 @@ func TestValidateExactURL(t *testing.T) {
 		"https://forms.example/.%2E/form", "https://forms.example/%2E%2e", "https://forms.example/form?",
 		"https://forms.example/form#", "https://forms.example/form?q=1", "https://forms.example:443/form",
 		"https://forms.example:0443/form", "https://forms.example:65536/form", "https://forms.example:/form",
+		"https://forms.example:0/form", "https://forms.example:08443/form",
 		"https://alice@forms.example/form", "https://alice:pwd@forms.example/form",
 		"https://127.0.0.1/form", "https://[::1]/form", "https://2130706433/form",
 		"https://0x7f000001/form", "https://0x7f.0.0.0x1/form", "https://127.1/form",
@@ -44,7 +45,15 @@ func TestValidateExactURL(t *testing.T) {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
-	for _, raw := range []string{"http://127.0.0.2:8080/api", "http://[::ffff:127.0.0.1]:8080/api"} {
+	for _, raw := range []string{
+		"http://127.0.0.2:8080/api",
+		"http://[::ffff:127.0.0.1]:8080/api",
+		"http://127.0.0.1:80/api",
+		"http://localhost:80/api",
+		"http://[::1]:80/api",
+		"http://127.0.0.1:0/api",
+		"http://127.0.0.1:08080/api",
+	} {
 		if err := hostv1.ValidateExactURL(raw, true); err == nil {
 			t.Errorf("accepted %s as an opted-in loopback address", raw)
 		}
