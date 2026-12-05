@@ -2,17 +2,18 @@
 
 ## Current Provider boundary
 
-The default plugin entrypoint in `main.go` calls `internal/provider.New`,
-which constructs the Host API v2 Provider. Its eighteen resource mappings are
-registered by `internal/provider/v2_schema.go`; exact Form URLs and codecs
-live in `internal/edgev2/`. The [Provider 5 consumer reference](provider-host-api-v2-source.md)
-describes this source contract, including private intent-store custody.
+The default plugin entrypoint in `main.go` calls `internal/provider.NewV1`,
+which constructs the Takoform v1 (`takoform.com/v1`) Provider for all 18 exact
+Edge Forms `1.0.0`. Its 18 resource mappings are registered by
+`internal/provider/v1_schema.go`; exact Edge Form `1.0.0` URLs and spec codecs
+live in `internal/edgev1/`, and the `takoform.com/v1` HTTP client lives in
+`internal/hostv1/`. The [Provider Reference](index.md) documents this public
+Terraform/OpenTofu Registry surface.
 
-Provider 4.1.0 is the Registry-published Host API v1 release with 17 Edge
-mappings. The v1 source, catalogs, packages, generated resource references,
-and explicitly tagged conformance plugin remain here for compatibility and
-release evidence. Provider 3's eight-family, 31-resource aggregate is retained
-history. These trees do not describe the default source-built plugin.
+Legacy compatibility packages (`internal/hostv2/`, `internal/edgev2/`,
+`internal/clientv3/`, `internal/intentv2/`) and retained Provider 3/4 history
+remain in source for tests and audit custody and are not served by the default
+`main.go` entrypoint.
 
 | Repository | Responsibility |
 | --- | --- |

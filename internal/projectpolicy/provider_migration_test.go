@@ -276,18 +276,17 @@ func TestV021ToV1MigrationBoundaryStaysFailClosed(t *testing.T) {
 	if retainedAggregateForms != 31 || edgeForms != 16 {
 		t.Fatalf("retained Provider 3 family index = %d total/%d Edge Forms, want 31/16", retainedAggregateForms, edgeForms)
 	}
-	// Current reference docs expose every exact tako0614 Edge Form and nothing
-	// else. The eight-family/31-Form index remains Provider 3 release history;
-	// the publisher-specific Provider 4 projection adds the current ObjectBucket
-	// without rewriting that index. The generic exact-FormRef carrier was
-	// withdrawn (decision 0021), and the nine retained provider-v2 docs were
-	// withdrawn with their epoch (decision 0042). Every resource document describes a publisher Form and
-	// must state the exact Form identity fields the state boundary fences on.
-	if len(resourceDocs) != 17 {
-		t.Fatalf("publisher resource docs = %d, want 17", len(resourceDocs))
+	// Current Registry resource docs expose all 18 Takoform v1 (takoform.com/v1)
+	// Edge Forms 1.0.0 and none of the withdrawn Provider 3 aggregate resources.
+	// Every resource document must name its exact Edge Form 1.0.0 URL and core
+	// v1 state identity fields.
+	if len(resourceDocs) != 18 {
+		t.Fatalf("publisher resource docs = %d, want 18", len(resourceDocs))
 	}
-	if _, err := os.Stat(filepath.Join(root, "docs", "resources", "edge_object_bucket.md")); err != nil {
-		t.Fatalf("current publisher-selected Provider docs omit Edge ObjectBucket: %v", err)
+	for _, requiredDoc := range []string{"edge_object_bucket.md", "container.md"} {
+		if _, err := os.Stat(filepath.Join(root, "docs", "resources", requiredDoc)); err != nil {
+			t.Fatalf("current v1 Provider docs omit %s: %v", requiredDoc, err)
+		}
 	}
 	for _, removed := range []string{
 		"function.md",
@@ -299,17 +298,22 @@ func TestV021ToV1MigrationBoundaryStaysFailClosed(t *testing.T) {
 		"dense_vector_index.md",
 	} {
 		if _, err := os.Stat(filepath.Join(root, "docs", "resources", removed)); !os.IsNotExist(err) {
-			t.Errorf("current publisher-selected Provider docs still expose Provider 3 aggregate resource %s", removed)
+			t.Errorf("current v1 Provider docs still expose Provider 3 aggregate resource %s", removed)
 		}
 	}
+	wantV1DocFields := []string{"id", "generation", "confirmed_generation", "phase"}
 	for _, filename := range resourceDocs {
 		raw, err := os.ReadFile(filename)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, field := range wantIdentityFields {
-			if !strings.Contains(string(raw), "`"+field+"`") {
-				t.Errorf("%s omits exact state identity field %s", filename, field)
+		text := string(raw)
+		if !strings.Contains(text, "https://edge.forms.takoform.com/forms/") || !strings.Contains(text, "/1.0.0/") {
+			t.Errorf("%s omits exact Edge Form 1.0.0 URL", filename)
+		}
+		for _, field := range wantV1DocFields {
+			if !strings.Contains(text, "`"+field+"`") {
+				t.Errorf("%s omits v1 state identity field %s", filename, field)
 			}
 		}
 	}
