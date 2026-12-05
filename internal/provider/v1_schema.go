@@ -52,19 +52,69 @@ func v1Artifact() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{Required: true, Attributes: map[string]schema.Attribute{"url": v1String(true), "sha256": v1String(true)}}
 }
 
+type v1JSONSemanticPlanModifier struct{}
+
+func (v1JSONSemanticPlanModifier) Description(context.Context) string {
+	return "Preserve prior state value when planned vars_json is semantically equal JSON."
+}
+
+func (v1JSONSemanticPlanModifier) MarkdownDescription(ctx context.Context) string {
+	return v1JSONSemanticPlanModifier{}.Description(ctx)
+}
+
+func (v1JSONSemanticPlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || req.StateValue.IsUnknown() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() {
+		return
+	}
+	left, err := decodeV2VarsJSON(req.StateValue.ValueString())
+	if err != nil {
+		return
+	}
+	right, err := decodeV2VarsJSON(req.PlanValue.ValueString())
+	if err != nil {
+		return
+	}
+	if equalV2JSON(left, right) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+type v1HostnameSemanticPlanModifier struct{}
+
+func (v1HostnameSemanticPlanModifier) Description(context.Context) string {
+	return "Preserve prior state value when planned hostname canonicalizes to the same DNS name."
+}
+
+func (v1HostnameSemanticPlanModifier) MarkdownDescription(ctx context.Context) string {
+	return v1HostnameSemanticPlanModifier{}.Description(ctx)
+}
+
+func (v1HostnameSemanticPlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || req.StateValue.IsUnknown() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() {
+		return
+	}
+	left, leftOK := edgev1.CanonicalCustomDomainHostname(req.StateValue.ValueString())
+	right, rightOK := edgev1.CanonicalCustomDomainHostname(req.PlanValue.ValueString())
+	if leftOK && rightOK && left == right {
+		resp.PlanValue = req.StateValue
+	}
+}
+
 func v1JSON() schema.StringAttribute {
 	return schema.StringAttribute{
-		CustomType: v2JSONSemanticStringType{},
-		Optional:   true,
-		Computed:   true,
-		Default:    stringdefault.StaticString("{}"),
+		CustomType:    v2JSONSemanticStringType{},
+		Optional:      true,
+		Computed:      true,
+		Default:       stringdefault.StaticString("{}"),
+		PlanModifiers: []planmodifier.String{v1JSONSemanticPlanModifier{}},
 	}
 }
 
 func v1Hostname() schema.StringAttribute {
 	return schema.StringAttribute{
-		CustomType: v1HostnameSemanticStringType{},
-		Required:   true,
+		CustomType:    v1HostnameSemanticStringType{},
+		Required:      true,
+		PlanModifiers: []planmodifier.String{v1HostnameSemanticPlanModifier{}},
 	}
 }
 
