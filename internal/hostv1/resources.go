@@ -23,6 +23,7 @@ func (c *Client) CreateResource(ctx context.Context, req CreateResourceRequest) 
 	}
 	op, _, err := c.resourceMutation(ctx, request{
 		method: http.MethodPost, path: "/resources", key: req.IdempotencyKey, input: req,
+		trackAmbiguousTransport: true,
 	}, "create", "", 1)
 	if errors.Is(err, errAmbiguousCreateTransport) || isServerProblem(err) {
 		return Operation{}, &createResourceOutcomeUncertainError{cause: err}
@@ -43,6 +44,20 @@ func (e *createResourceOutcomeUncertainError) Error() string { return e.cause.Er
 func (e *createResourceOutcomeUncertainError) Unwrap() error { return e.cause }
 
 var errAmbiguousCreateTransport = errors.New("takoform v1: ambiguous create transport failure")
+
+type ambiguousCreateTransportError struct{ cause error }
+
+func (e *ambiguousCreateTransportError) Error() string { return e.cause.Error() }
+func (e *ambiguousCreateTransportError) Unwrap() []error {
+	return []error{e.cause, errAmbiguousCreateTransport}
+}
+
+func wrapTransportError(req request, err error) error {
+	if req.trackAmbiguousTransport {
+		return &ambiguousCreateTransportError{cause: err}
+	}
+	return err
+}
 
 func isServerProblem(err error) bool {
 	var p *ProblemError

@@ -127,7 +127,7 @@ func newV1Resources() []func() resource.Resource {
 func (r *v1Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	attrs := map[string]schema.Attribute{
 		"name":             schema.StringAttribute{Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()}},
-		"client_reference": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIfConfigured()}},
+		"client_reference": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown(), stringplanmodifier.RequiresReplaceIfConfigured()}},
 		"offering_id":      schema.StringAttribute{Optional: true, Computed: true}, "offering_revision": schema.StringAttribute{Optional: true, Computed: true},
 		"allowance_id": schema.StringAttribute{Optional: true, Computed: true}, "force_update": schema.BoolAttribute{Optional: true},
 		"id":         schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
