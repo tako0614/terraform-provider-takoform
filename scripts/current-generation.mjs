@@ -30,7 +30,7 @@ function render(facts) {
   return [
     BEGIN,
     "",
-    `The default source-built Provider uses current Host API \`forms.takoform.com/v2\`.${targetPublication} The latest Registry-published Provider is \`${facts.providerPublished}\`; Provider 4.1.0 remains published legacy v1 history with the 17 Forms selected from \`tako0614/takoform-forms\`. The default Provider 5 entrypoint does not support v1. Provider release and Host API support are independent. See [Versions and compatibility](website/docs/versions.md).`,
+    `The default source-built Provider uses Takoform v1 (\`takoform.com/v1\`) for all 18 Edge Forms \`1.0.0\`.${targetPublication} The latest Registry-published Provider is \`${facts.providerPublished}\`; Provider 4.1.0 remains published legacy \`forms.takoform.com/v1\` history with the 17 Forms selected from \`tako0614/takoform-forms\`. The default Provider 5 entrypoint does not support legacy \`forms.takoform.com/v1\`. Provider release and Host API support are independent. See [Versions and compatibility](website/docs/versions.md).`,
     "",
     END,
   ].join("\n");

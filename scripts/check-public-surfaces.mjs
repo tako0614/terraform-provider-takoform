@@ -1023,7 +1023,7 @@ function checkProviderReleaseCommitBindings() {
   }
 }
 
-function checkWebsiteDocsProjection(formDocNames) {
+function checkWebsiteDocsProjection(resourceDocNames, exampleDocNames) {
   const byteEqual = (label, canonical, projected) => {
     let expected;
     let actual;
@@ -1044,12 +1044,14 @@ function checkWebsiteDocsProjection(formDocNames) {
     }
   };
 
-  for (const name of formDocNames) {
+  for (const name of resourceDocNames) {
     byteEqual(
       `website/docs/resources/${name}.md`,
       path.join(repositoryRoot, "docs", "resources", `${name}.md`),
       path.join(repositoryRoot, "website", "docs", "resources", `${name}.md`),
     );
+  }
+  for (const name of exampleDocNames) {
     byteEqual(
       `website/static/examples/resources/takoform_${name}/resource.tf`,
       path.join(repositoryRoot, "examples", "resources", `takoform_${name}`, "resource.tf"),
@@ -1068,9 +1070,8 @@ function checkWebsiteDocsProjection(formDocNames) {
 // missing from the README, sidebar and Japanese docs index while every
 // generated surface carried it. A Form now cannot be added or removed without
 // every one of these learning about it.
-function checkHandWrittenInventories(familyRoster) {
+function checkHandWrittenInventories(familyRoster, resourceDocNames) {
   const familyKinds = familyRoster.map(({ kind }) => kind);
-  const familyDocNames = familyRoster.map(({ docName }) => docName);
   const familySlugs = familyRoster.map(({ slug }) => slug);
 
   const resourceDocLinks = (names) =>
@@ -1083,7 +1084,7 @@ function checkHandWrittenInventories(familyRoster) {
     {
       file: "website/.vitepress/config.mts",
       label: "the resource sidebar",
-      required: resourceDocLinks(familyDocNames),
+      required: resourceDocLinks(resourceDocNames),
     },
     {
       file: "website/docs/index.md",
@@ -1093,7 +1094,7 @@ function checkHandWrittenInventories(familyRoster) {
     {
       file: "docs/index.md",
       label: "the canonical resource reference",
-      required: familyDocNames.map((name) => ({
+      required: resourceDocNames.map((name) => ({
         needle: `resources/${name}.md`, subject: name,
       })),
     },
@@ -1855,7 +1856,12 @@ const edgeFamilyRoster = currentFormRoster.filter(
 );
 
 const formDocNames = currentFormRoster.map(({ docName }) => docName);
-const expectedResourceDocs = formDocNames.map((name) => `${name}.md`);
+const v5DocNames = successorProviderRelease.descriptor.schemaVersion === 2
+  ? validateProvider5Candidate(repositoryRoot).forms.map(({ resourceType }) =>
+      resourceType.slice("takoform_".length),
+    )
+  : formDocNames;
+const expectedResourceDocs = v5DocNames.map((name) => `${name}.md`);
 const docsResourceDirectory = path.join(repositoryRoot, "docs", "resources");
 const docsResourceEntries = directoryEntries(docsResourceDirectory);
 compareExact(
@@ -1897,7 +1903,7 @@ const docsIndexTargets = markdownTargets(read(docsIndexPath))
   .map((target) => resolveMarkdownTarget(docsIndexPath, target))
   .filter((target) => target !== null)
   .map((target) => path.resolve(target));
-for (const docName of formDocNames) {
+for (const docName of v5DocNames) {
   const expected = path.resolve(
     repositoryRoot,
     "docs",
@@ -1912,7 +1918,7 @@ checkMarkdownLinks();
 checkWebsiteMarkdownLinks();
 checkHtmlFiles();
 checkResourceInventory(formDocNames);
-checkDocsPageLinks(formDocNames, currentFormRoster);
+checkDocsPageLinks(v5DocNames, currentFormRoster);
 checkStaleWebsiteContent();
 checkSpecificationReleaseWording();
 checkContractLaneDocumentation();
@@ -1921,8 +1927,8 @@ checkSingleRegistryVocabulary();
 checkProviderReleaseCommitBindings();
 checkPublishedProviderInstallDocs(deriveSiteStatusFacts(repositoryRoot));
 checkPublicSchemas();
-checkWebsiteDocsProjection(formDocNames);
-checkHandWrittenInventories(edgeFamilyRoster);
+checkWebsiteDocsProjection(v5DocNames, formDocNames);
+checkHandWrittenInventories(edgeFamilyRoster, v5DocNames);
 checkHostApiLanesAreMintedForAReason();
 checkExtensibleLanesNameNoFormKind();
 checkPackageEnvelopesAreMintedForAReason();

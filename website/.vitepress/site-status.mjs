@@ -66,11 +66,11 @@ export const RELEASE_VERSION = "release/version.json";
 const PROVIDER_RELEASE_IDENTITIES = "release/provider-release-identities.json";
 const PROVIDER_FORM_IDENTITIES = "release/provider-form-identities.json";
 const PROVIDER_V1_API = "forms.takoform.com/v1";
-const PROVIDER_V2_API = "forms.takoform.com/v2";
-// Exact published URL roster from the v5 publisher object, independently
-// pinned by scripts/provider5-candidate.mjs before any release build.
+const PROVIDER_V5_API = "takoform.com/v1";
+// Exact published Edge Form 1.0.0 URL roster from the v5 publisher object,
+// independently pinned by scripts/provider5-candidate.mjs before any release build.
 const PROVIDER_V5_URL_ROSTER_SHA256 =
-  "8ba7d6fa0c4e6364a40cdb3d41619f65bde3b23a0b88fa0426c2b2c0e49fcff9";
+  "a30833c796c51d4bee19891cab03266cb1169ef52d89d20322c05ad3acfcbeaf";
 const SPECIFICATION_RELEASES = "release/specification-releases.json";
 
 export const SITE_STATUS_FIELDS = [
@@ -263,7 +263,7 @@ function publishedV5URLRoster(repositoryRoot, descriptor) {
   const forms = candidate.forms;
   if (candidate.format !== "takoform.provider-candidate-form-urls@v1" ||
       candidate.providerVersion !== descriptor.version ||
-      candidate.portableApiVersion !== PROVIDER_V2_API ||
+      candidate.portableApiVersion !== PROVIDER_V5_API ||
       candidate.formPublisherRepository !== descriptor.formPublisherRepository ||
       candidate.formPublisherCommit !== descriptor.formPublisherCommit ||
       !Array.isArray(forms) || forms.length !== 18 ||

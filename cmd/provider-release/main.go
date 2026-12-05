@@ -1183,7 +1183,7 @@ func loadDescriptor(repo string) (descriptor, error) {
 	if value.SchemaVersion == 2 {
 		if !providerV5StableVersionPattern.MatchString(value.Version) ||
 			value.FormPublisherRepository != "github.com/tako0614/takoform-forms" ||
-			value.FormPublisherCommit != "226518b42f6413e7c42dc291c2c9c147b6f96017" ||
+			value.FormPublisherCommit != "a56be68572733893d16be304cf9ca682620f22c1" ||
 			value.FormIdentityModel != "exact-published-urls" || value.FormSetTag != "" {
 			return value, errors.New("Provider 5 descriptor has invalid stable version or exact URL publisher identity")
 		}
@@ -1291,7 +1291,7 @@ func validateVersioningPolicy(policy versioningPolicy) error {
 
 func validateProvider5VersioningPolicy(policy versioningPolicy) error {
 	if policy.ProviderCompatibility != "semver-major" ||
-		policy.PortableAPIVersion != "forms.takoform.com/v2" ||
+		policy.PortableAPIVersion != "takoform.com/v1" ||
 		policy.FormDefinitionVersions != "independent-immutable-semver" ||
 		policy.FormPackageVersions != "independent-from-form-url" {
 		return errors.New("Provider 5 release descriptor conflates independent version streams")

@@ -30,7 +30,7 @@ const STABLE_PROVIDER4_VERSION =
   /^4\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/u;
 const STABLE_PROVIDER5_VERSION =
   /^5\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?![\s\S])/u;
-const V5_PUBLISHER_COMMIT = "226518b42f6413e7c42dc291c2c9c147b6f96017";
+const V5_PUBLISHER_COMMIT = "a56be68572733893d16be304cf9ca682620f22c1";
 
 function fail(message) {
   throw new Error(`Provider 4 release descriptor: ${message}`);
@@ -155,7 +155,7 @@ export function validateProvider5ReleaseDescriptor(value) {
   }
   if (!hasExactKeys(value.versioning, VERSIONING_KEYS) ||
       value.versioning.providerCompatibility !== "semver-major" ||
-      value.versioning.portableApiVersion !== "forms.takoform.com/v2" ||
+      value.versioning.portableApiVersion !== "takoform.com/v1" ||
       value.versioning.formDefinitionVersions !== "independent-immutable-semver" ||
       value.versioning.formPackageVersions !== "independent-from-form-url") {
     fail("v5 versioning must preserve independent Provider, Host API, and Form URL axes");

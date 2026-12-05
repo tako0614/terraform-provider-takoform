@@ -1,102 +1,103 @@
-日本語: [English](/docs/getting-started.md)
+日本語 | [English](/docs/getting-started.md)
 
-# 旧版: HCL から公開済み Form を管理する
+# Takoform v1 入門ガイド
 
-> **非推奨の旧版ガイド:** この手順は Registry 公開済みの Provider 4.1.0 と Host API v1 を使います。
-> Host API v1 は、ソースから通常 build する Provider 5 の entrypoint ではサポートされません。
-> 現在の Host API v2 の source path は[Provider 5 consumer reference](/docs/provider-host-api-v2-source.md)
-> を参照してください。Provider 5.0.0 は source target / candidate であり、Registry 公開済みとは確認されていません。
-> Provider 4 の state は Provider 5 へ自動移行されません。
+このガイドでは、**Takoform v1**（`takoform.com/v1`）互換 Host に対して
+Takoform OpenTofu / Terraform Provider を設定し、Edge Forms `1.0.0` の
+リソースを作成する手順を説明します。
 
-このガイドでは、Random Provider と Takoform のリソースを 1 つずつ含む
-Terraform / OpenTofu module を紹介します。使用する設定は
-[`examples/getting-started/main.tf`](/examples/getting-started/main.tf) です。
+## 事前準備
 
-この Provider は、公開済みの Takoform Form を HCL から管理するためのものです。
-AWS、Cloudflare などの Provider と同じ立場にあり、各 source address を
-`required_providers` に宣言すると、Terraform / OpenTofu が依存関係を管理します。
-この Provider が Host を作成したり、実行先を選んだり、すべての Form の一覧を
-提供したりするわけではありません。
+- OpenTofu（`>= 1.8`）または Terraform（`>= 1.8`）
+- `/.well-known/takoform` で `api: "takoform.com/v1"` を公開する互換 Host
+  の `endpoint`
+- その Host の Bearer トークン（Direct Login `POST {root}/login` または
+  Host の `/account` 画面などで発行したもの）
+- Host が Settlement Profile で有料 Offering を提供する場合は、有効な
+  Allowance ID（`TAKOFORM_ALLOWANCE_ID` または `settlement_allowance_id`）
 
-## 始める前に
+## 1. Provider とリソースを宣言する
 
-plan を作る前に、次を用意してください。
+OpenTofu と Terraform の両方で同じ Registry を解決するため、必ず完全修飾の
+`registry.terraform.io/tako0614/takoform` を指定してください。
 
-- Terraform または OpenTofu と、互換性のある Takoform Host。
-- Host 運用者から受け取った接続先、正確な Space ID、および Host が必要とする
-  場合は bearer token。Host は resource が使う正確な FormRef に対応している必要が
-  あります。
-- Random Provider にクラウド認証情報は不要です。Takoform のリソースを apply すると、
-  選択した Host は変更されます。
+```hcl
+terraform {
+  required_providers {
+    takoform = {
+      source  = "registry.terraform.io/tako0614/takoform"
+      version = "~> 1.0"
+    }
+  }
+}
 
-Takoform の接続先と Space は選択した Host が指定します。既定の Host や Space
-はありません。bearer token を HCL や変数ファイルに書かないでください。必要なら
-普段の方法で秘密情報を `TAKOFORM_TOKEN` として実行環境へ渡します。Provider は
-`TAKOFORM_ENDPOINT` と `TAKOFORM_SPACE` も環境変数から読み取れます。
+provider "takoform" {
+  # 環境変数 TAKOFORM_ENDPOINT / TAKOFORM_TOKEN でも設定できます。
+  endpoint = var.takoform_endpoint
+}
 
-## 2 つの Provider を宣言する
+variable "takoform_endpoint" {
+  type = string
+}
 
-同梱の[サンプル module](/examples/getting-started/main.tf)を使います。
-`registry.terraform.io/tako0614/takoform` と
-`registry.terraform.io/hashicorp/random` を宣言しています。Random のリソースが生成する
-値を通常の HCL reference で `takoform_edge_kv_namespace` の名前に使います。Random
-Provider にクラウドアカウントの設定は不要です。Takoform Provider が選択した Host の
-namespace を管理します。クラウド Provider との連携例は既存の
-[AWS S3 サンプル](/examples/native-provider-composition/main.tf)を参照してください。
+resource "takoform_module_worker" "app" {
+  name = "hello-worker"
+}
 
-サンプルのディレクトリで HCL の整形、初期化、検証を行います。入力と認証情報を
-用意したら、apply の前に plan を確認してください。
+resource "takoform_edge_kv_namespace" "kv" {
+  name = "hello-kv"
+}
 
-```console
-cd examples/getting-started
-tofu fmt -check
-tofu init
-tofu validate
-tofu plan
+output "worker_uid" {
+  value = takoform_module_worker.app.id
+}
+
+output "kv_uid" {
+  value = takoform_edge_kv_namespace.kv.id
+}
 ```
 
-Terraform を使う場合は `tofu` の代わりに `terraform` を実行します。Host の接続先と
-Space ID の 2 つを、普段使っている方法で module に渡してください。apply すると選択した
-Host に namespace が作られるため、対象と変更内容を確認してから実行してください。
+ローカル開発で loopback の平文 HTTP（例: `http://127.0.0.1:8787`）へ接続する
+場合のみ、`allow_insecure_loopback = true` を明示的に設定してください。
 
-この resource は公開済みの
-[EdgeKVNamespace Form、definition 0.1.0](https://edge.forms.takoform.com/forms/EdgeKVNamespace/0.1.0/)
-に対応します。apply 前に、互換 Host がその正確な FormRef に対応していることを確認
-してください。provider-neutral な Host contract は別の
-[Host API ドキュメント](https://takoform.com/host-api/)にあります。そこに書かれた
-contract は、Host endpoint や credentials を提供するものではありません。
+## 2. 初期化・Plan・Apply
 
-## Provider の版と Form identity
+```sh
+export TAKOFORM_TOKEN="<bearer-token>"
+# Settlement 有効 Host で有料 Offering を使う場合（任意）:
+# export TAKOFORM_ALLOWANCE_ID="<allowance-id>"
 
-サンプルの `version = "~> 4.0"` は Provider package の 4.x 系を選びます。このガイドで
-扱う公開済み release は Provider 4.1.0 です。版を固定する場合は
-`version = "= 4.1.0"` とします。
-`tofu init` は選択した Provider package と checksum を `.terraform.lock.hcl` に記録
-します。実際の module ではこの lock file を commit してください。この制約は**Form
-の版を固定しません**。各 Provider release が resource type と正確な FormRef を対応
-付け、resource state はその API version、kind、definition version、schema digest を
-記録します。このサンプルの対応先は
-`edge.forms.takoform.com/EdgeKVNamespace` の definition `0.1.0` です。完全な identity
-と state の挙動は[resource reference](/docs/resources/edge_kv_namespace.md#exact-formref)
-を参照してください。
+tofu init
+tofu plan -var="takoform_endpoint=https://host.example"
+tofu apply -var="takoform_endpoint=https://host.example"
+```
 
-## WorkerVersion の機密入力
+Terraform を使う場合は `tofu` を `terraform` に置き換えてください。
 
-`TAKOFORM_TOKEN` は Host API 用の credentials です。Worker code が実行時に必要とする
-アプリケーションの秘密情報とは別です。
-[`takoform_worker_version`](/docs/resources/worker_version.md) では
-`required_sensitive_vars` に必要な値の名前だけを宣言します。値は実行 runner が対応
-する ephemeral root-variable 経路から、Apply 時だけ Provider の `runtime_inputs` map
-へ渡します。値は保存済み plan や Terraform / OpenTofu state に入りません。HCL の
-literal、`vars_json`、通常の `.tfvars`、command argument、または環境変数へ値を書かない
-でください。この経路を設定する前に
-[Apply 単位の機密入力](/docs/resources/worker_version.md#run-scoped-sensitive-inputs)を
-読んでください。nonce、Provider instance、Apply 時の map を一致させる必要があり、
-ephemeral 配送に対応しない runner ではこれらの入力を適用できません。
+## 3. 機密値（`privateInputs`）を安全に渡す
 
-## 次に読むもの
+[`takoform_worker_version`](/docs/resources/worker_version.md) と
+[`takoform_container`](/docs/resources/container.md) では、`spec.required_sensitive_vars`
+に機密変数の**名前だけ**を宣言し、**値**は Provider の `runtime_inputs` と
+`runtime_input_nonce`（16 バイト以上の unpadded base64url）で渡します。
 
-- [全 resource の reference](/docs/reference.md#resource-reference) と
-  [Provider から Form への対応一覧](https://github.com/tako0614/terraform-provider-takoform/blob/main/forms/README.md)
-- provider-neutral な契約が必要な場合は、別文書の[Takoform Host API](https://takoform.com/host-api/)
-- Provider 3 から更新する前に[Provider 3 から 4 への移行ガイド](../../release/migrations/v3-to-v4.md)
+```sh
+NONCE="$(openssl rand -base64 16 | tr '+/' '-_' | tr -d '=')"
+```
+
+値は Host の `privateInputs` として直接送信され、Terraform / OpenTofu の
+state には一切保存されません。
+
+## 4. 既存リソースの Import
+
+既存の Takoform v1 リソースは、Host が発行した正確な Resource UID（`id`）で
+import できます。
+
+```sh
+tofu import takoform_module_worker.app <resource_uid>
+```
+
+## 次のステップ
+
+- Provider 設定の全項目、Direct Login、Settlement、および全 18 種の Edge Forms
+  `1.0.0` リソース一覧は [Provider Reference](/docs/reference.md) を参照してください。

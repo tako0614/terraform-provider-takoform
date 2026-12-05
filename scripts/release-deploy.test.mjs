@@ -296,7 +296,7 @@ test("provider descriptor and identity ledger are exact current and retained rel
     releaseDeployTestHooks.readProviderDescriptor(repositoryRoot);
   expect(descriptor.version).toBe("5.0.0");
   expect(descriptor.versioning.portableApiVersion).toBe(
-    "forms.takoform.com/v2",
+    "takoform.com/v1",
   );
   const releases = releaseDeployTestHooks.validateProviderIdentityLedger(
     repositoryRoot,
@@ -380,8 +380,8 @@ test("v5 prepare and tag refuse the old v4-only immutable docs before external c
   const repo = temporaryDirectory("provider-v4-only-docs");
   copyProviderIdentityInputs(repo);
   for (const relativePath of [
-    "internal/edgev2/spec.go",
-    "internal/provider/v2_schema.go",
+    "internal/edgev1/catalog.go",
+    "internal/provider/v1_schema.go",
   ]) {
     mkdirSync(dirname(join(repo, relativePath)), { recursive: true });
     copyFileSync(join(repositoryRoot, relativePath), join(repo, relativePath));
