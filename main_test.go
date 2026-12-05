@@ -7,12 +7,17 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+
+	"github.com/tako0614/terraform-provider-takoform/internal/edgev1"
 	"github.com/tako0614/terraform-provider-takoform/internal/intentv2"
 )
 
@@ -94,5 +99,61 @@ func TestDistributedProviderBinaryInitializesPrivateIntentStore(t *testing.T) {
 
 	if output, err := run("-version"); err != nil || output != "dev\n" {
 		t.Fatalf("normal root -version output=%q error=%v", output, err)
+	}
+}
+
+func TestRootProviderServesV1All18EdgeForms(t *testing.T) {
+	server := providerserver.NewProtocol6(newRootProvider("1.0.0-test")())()
+	resp, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	if err != nil {
+		t.Fatalf("GetProviderSchema: %v", err)
+	}
+	if len(resp.Diagnostics) != 0 {
+		t.Fatalf("GetProviderSchema diagnostics: %#v", resp.Diagnostics)
+	}
+	if resp.Provider == nil || resp.Provider.Block == nil {
+		t.Fatal("missing provider schema")
+	}
+
+	providerAttrs := make([]string, 0, len(resp.Provider.Block.Attributes))
+	for _, attr := range resp.Provider.Block.Attributes {
+		providerAttrs = append(providerAttrs, attr.Name)
+	}
+	slices.Sort(providerAttrs)
+	wantProviderAttrs := []string{
+		"allow_insecure_loopback",
+		"endpoint",
+		"host_api_root",
+		"runtime_input_nonce",
+		"runtime_inputs",
+		"settlement_allowance_id",
+		"token",
+		"token_file",
+	}
+	if !slices.Equal(providerAttrs, wantProviderAttrs) {
+		t.Fatalf("root provider attributes = %v, want %v", providerAttrs, wantProviderAttrs)
+	}
+
+	gotResources := make([]string, 0, len(resp.ResourceSchemas))
+	for name := range resp.ResourceSchemas {
+		gotResources = append(gotResources, name)
+	}
+	slices.Sort(gotResources)
+
+	wantResources := make([]string, 0, len(edgev1.URLs()))
+	for _, formURL := range edgev1.URLs() {
+		typeName, ok := edgev1.TerraformTypeName(formURL)
+		if !ok {
+			t.Fatalf("missing TerraformTypeName for %s", formURL)
+		}
+		wantResources = append(wantResources, typeName)
+	}
+	slices.Sort(wantResources)
+
+	if len(gotResources) != 18 || !slices.Equal(gotResources, wantResources) {
+		t.Fatalf("root provider resources (%d) = %v, want (%d) %v", len(gotResources), gotResources, len(wantResources), wantResources)
+	}
+	if len(resp.DataSourceSchemas) != 0 {
+		t.Fatalf("unexpected data sources: %d", len(resp.DataSourceSchemas))
 	}
 }

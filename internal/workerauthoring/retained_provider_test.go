@@ -105,8 +105,7 @@ func TestExplicitShippingBinaryDoesNotGainRetainedV1Fallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	output, err := h.run(ctx, "validate", "-no-color")
-	if err == nil || !strings.Contains(output, `The argument "host_api_root" is required`) ||
-		!strings.Contains(output, `The argument "store_id" is required`) {
-		t.Fatalf("explicit shipping v2 binary accepted retained v1 HCL: error=%v\n%s", err, output)
+	if err == nil || !strings.Contains(output, `An argument named "space" is not expected here`) {
+		t.Fatalf("explicit shipping v1 binary accepted retained forms.takoform.com/v1 HCL: error=%v\n%s", err, output)
 	}
 }

@@ -1,5 +1,6 @@
-// Command terraform-provider-takoform serves the Takoform OpenTofu/Terraform
-// provider plugin and exposes explicit local maintenance subcommands.
+// Command terraform-provider-takoform serves the Takoform v1
+// (takoform.com/v1) OpenTofu/Terraform provider plugin for all 18 exact Edge
+// Forms 1.0.0, and retains explicit local maintenance subcommands.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"log"
 	"os"
 
+	fwprovider "github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
 	"github.com/tako0614/terraform-provider-takoform/internal/intentstorecli"
@@ -17,6 +19,10 @@ import (
 
 // version is overridden at build time with -ldflags "-X main.version=<v>".
 var version = "dev"
+
+func newRootProvider(v string) func() fwprovider.Provider {
+	return provider.NewV1(v)
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "intent-store-init" {
@@ -40,7 +46,7 @@ func main() {
 		Debug:   debug,
 	}
 
-	if err := providerserver.Serve(context.Background(), provider.New(version), opts); err != nil {
+	if err := providerserver.Serve(context.Background(), newRootProvider(version), opts); err != nil {
 		log.Fatal(err.Error())
 	}
 }
