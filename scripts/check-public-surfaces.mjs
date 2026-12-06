@@ -1858,9 +1858,12 @@ const edgeFamilyRoster = currentFormRoster.filter(
 
 const formDocNames = currentFormRoster.map(({ docName }) => docName);
 const v5DocNames = successorProviderRelease.descriptor.schemaVersion === 2
-  ? validateProvider5Candidate(repositoryRoot).forms.map(({ resourceType }) =>
-      resourceType.slice("takoform_".length),
-    )
+  ? [
+      ...validateProvider5Candidate(repositoryRoot).forms.map(({ resourceType }) =>
+        resourceType.slice("takoform_".length),
+      ),
+      "resource",
+    ]
   : formDocNames;
 const expectedResourceDocs = v5DocNames.map((name) => `${name}.md`);
 const docsResourceDirectory = path.join(repositoryRoot, "docs", "resources");

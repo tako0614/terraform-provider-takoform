@@ -21,8 +21,12 @@ import (
 )
 
 func (r *v1Resource) findAttemptedCreate(ctx context.Context, reference string) (*hostv1.Operation, error) {
+	return r.data.findAttemptedCreate(ctx, reference)
+}
+
+func (d *v1ProviderData) findAttemptedCreate(ctx context.Context, reference string) (*hostv1.Operation, error) {
 	operations, err := v1CollectPages(ctx, func(page hostv1.PageOptions) (hostv1.Page[hostv1.Operation], error) {
-		return r.data.client.ListOperations(ctx, hostv1.OperationFilters{ClientReference: &reference}, page)
+		return d.client.ListOperations(ctx, hostv1.OperationFilters{ClientReference: &reference}, page)
 	})
 	if err != nil {
 		return nil, err
@@ -45,6 +49,10 @@ func (r *v1Resource) findAttemptedCreate(ctx context.Context, reference string) 
 }
 
 func (r *v1Resource) replayUncertainCreate(ctx context.Context, intent hostv1.CreateResourceRequest, cause error) (hostv1.Operation, error) {
+	return r.data.replayUncertainCreate(ctx, intent, cause)
+}
+
+func (d *v1ProviderData) replayUncertainCreate(ctx context.Context, intent hostv1.CreateResourceRequest, cause error) (hostv1.Operation, error) {
 	const (
 		defaultReplayDelay = 25 * time.Millisecond
 		maxReplayDelay     = 10 * time.Second
@@ -68,7 +76,7 @@ func (r *v1Resource) replayUncertainCreate(ctx context.Context, intent hostv1.Cr
 	} else if err := ctx.Err(); err != nil {
 		return hostv1.Operation{}, err
 	}
-	return r.data.client.CreateResource(ctx, intent)
+	return d.client.CreateResource(ctx, intent)
 }
 
 func (r *v1Resource) verifyCreateRecord(record hostv1.Resource, name, reference string) error {
@@ -110,12 +118,16 @@ func isTransientOperationPollError(ctx context.Context, err error) (retryAfter t
 }
 
 func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operation) (hostv1.Operation, error) {
+	return r.data.waitForOperation(ctx, initial)
+}
+
+func (d *v1ProviderData) waitForOperation(ctx context.Context, initial hostv1.Operation) (hostv1.Operation, error) {
 	const (
 		maxWait                = 10 * time.Minute
 		maxTransientPollErrors = 5
 	)
 	timeout := 2 * time.Minute
-	if seconds := r.data.discovery.Limits.OperationTimeoutSeconds; seconds > 0 {
+	if seconds := d.discovery.Limits.OperationTimeoutSeconds; seconds > 0 {
 		timeout = time.Duration(min(seconds, int64(maxWait/time.Second))) * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -138,7 +150,7 @@ func (r *v1Resource) waitForOperation(ctx context.Context, initial hostv1.Operat
 		case <-timer.C:
 		}
 		backoff = min(backoff*2, 3*time.Second)
-		next, err := r.data.client.GetOperation(ctx, op.ID)
+		next, err := d.client.GetOperation(ctx, op.ID)
 		if err != nil {
 			if delayHint, rateOrUnavailable, transient := isTransientOperationPollError(ctx, err); transient {
 				if rateOrUnavailable {
@@ -246,6 +258,10 @@ func (r *v1Resource) finishCreate(ctx context.Context, planned tfsdk.State, inte
 }
 
 func (r *v1Resource) updateSpec(ctx context.Context, uid string, generation int64, spec map[string]any, inputs *map[string]string, force bool) (hostv1.Resource, *hostv1.Operation, error) {
+	return r.data.updateSpec(ctx, uid, generation, spec, inputs, force)
+}
+
+func (d *v1ProviderData) updateSpec(ctx context.Context, uid string, generation int64, spec map[string]any, inputs *map[string]string, force bool) (hostv1.Resource, *hostv1.Operation, error) {
 	request := hostv1.UpdateResourceRequest{
 		ExpectedGeneration: generation, IdempotencyKey: "tf-v1-update-" + rand.Text(),
 		Spec: spec, PrivateInputs: inputs,
@@ -253,12 +269,12 @@ func (r *v1Resource) updateSpec(ctx context.Context, uid string, generation int6
 	if force {
 		request.Force = &force
 	}
-	op, changed, err := r.data.client.UpdateResource(ctx, uid, request)
+	op, changed, err := d.client.UpdateResource(ctx, uid, request)
 	if err != nil {
 		return hostv1.Resource{}, nil, err
 	}
 	if !changed {
-		record, err := r.data.client.GetResource(ctx, uid, false)
+		record, err := d.client.GetResource(ctx, uid, false)
 		if err == nil && record.Generation != generation {
 			err = fmt.Errorf("Resource generation changed from %d to %d during a no-op update", generation, record.Generation)
 		}
@@ -267,8 +283,8 @@ func (r *v1Resource) updateSpec(ctx context.Context, uid string, generation int6
 		}
 		return record, nil, err
 	}
-	terminal, waitErr := r.waitForOperation(ctx, *op)
-	record, err := r.data.client.GetResource(ctx, uid, false)
+	terminal, waitErr := d.waitForOperation(ctx, *op)
+	record, err := d.client.GetResource(ctx, uid, false)
 	if waitErr != nil {
 		return record, &terminal, waitErr
 	}
@@ -292,13 +308,21 @@ func (r *v1Resource) setAppliedNonce(ctx context.Context, state *tfsdk.State, ap
 }
 
 func (r *v1Resource) recordFailedOperationMetadata(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
+	v1RecordFailedOperationMetadata(ctx, state, op, diags)
+}
+
+func v1RecordFailedOperationMetadata(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
 	diags.Append(state.SetAttribute(ctx, path.Root("generation"), types.Int64Value(op.Generation))...)
 	diags.Append(state.SetAttribute(ctx, path.Root("phase"), types.StringValue("error"))...)
 	diags.Append(state.SetAttribute(ctx, path.Root("last_operation"), types.StringValue(op.ID))...)
 }
 
 func (r *v1Resource) recordOperationFailure(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
-	message := r.redactPrivateInputValues(op.Error.Message)
+	r.data.recordOperationFailure(ctx, state, op, diags)
+}
+
+func (d *v1ProviderData) recordOperationFailure(ctx context.Context, state *tfsdk.State, op hostv1.Operation, diags *diag.Diagnostics) {
+	message := d.redactPrivateInputValues(op.Error.Message)
 	diags.AddError("Takoform Operation failed", fmt.Sprintf("Operation %q failed (code %s, effect %s): %s", op.ID, op.Error.Code, op.Effect, message))
 	if state != nil {
 		diags.Append(state.SetAttribute(ctx, path.Root("last_error_code"), types.StringValue(op.Error.Code))...)
@@ -307,8 +331,15 @@ func (r *v1Resource) recordOperationFailure(ctx context.Context, state *tfsdk.St
 }
 
 func (r *v1Resource) redactPrivateInputValues(message string) string {
-	values := make([]string, 0, len(r.data.runtimeInputs))
-	for _, value := range r.data.runtimeInputs {
+	return r.data.redactPrivateInputValues(message)
+}
+
+func (d *v1ProviderData) redactPrivateInputValues(message string) string {
+	if d == nil {
+		return message
+	}
+	values := make([]string, 0, len(d.runtimeInputs))
+	for _, value := range d.runtimeInputs {
 		if value != "" {
 			values = append(values, value)
 		}

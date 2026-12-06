@@ -277,13 +277,14 @@ func TestV021ToV1MigrationBoundaryStaysFailClosed(t *testing.T) {
 		t.Fatalf("retained Provider 3 family index = %d total/%d Edge Forms, want 31/16", retainedAggregateForms, edgeForms)
 	}
 	// Current Registry resource docs expose all 18 Takoform v1 (takoform.com/v1)
-	// Edge Forms 1.0.0 and none of the withdrawn Provider 3 aggregate resources.
-	// Every resource document must name its exact Edge Form 1.0.0 URL and core
-	// v1 state identity fields.
-	if len(resourceDocs) != 18 {
-		t.Fatalf("publisher resource docs = %d, want 18", len(resourceDocs))
+	// Edge Forms 1.0.0 plus generic takoform_resource (19 total), and none of the
+	// withdrawn Provider 3 aggregate resources. Every typed Edge Form document
+	// must name its exact Edge Form 1.0.0 URL, and every document must include
+	// core v1 state identity fields.
+	if len(resourceDocs) != 19 {
+		t.Fatalf("publisher resource docs = %d, want 19 (18 Edge Forms + resource.md)", len(resourceDocs))
 	}
-	for _, requiredDoc := range []string{"edge_object_bucket.md", "container.md"} {
+	for _, requiredDoc := range []string{"edge_object_bucket.md", "container.md", "resource.md"} {
 		if _, err := os.Stat(filepath.Join(root, "docs", "resources", requiredDoc)); err != nil {
 			t.Fatalf("current v1 Provider docs omit %s: %v", requiredDoc, err)
 		}
@@ -308,7 +309,13 @@ func TestV021ToV1MigrationBoundaryStaysFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(raw)
-		if !strings.Contains(text, "https://edge.forms.takoform.com/forms/") || !strings.Contains(text, "/1.0.0/") {
+		if filepath.Base(filename) == "resource.md" {
+			for _, genericField := range []string{"`form`", "`spec_json`", "`private_input_nonce`"} {
+				if !strings.Contains(text, genericField) {
+					t.Errorf("%s omits generic Takoform v1 attribute %s", filename, genericField)
+				}
+			}
+		} else if !strings.Contains(text, "https://edge.forms.takoform.com/forms/") || !strings.Contains(text, "/1.0.0/") {
 			t.Errorf("%s omits exact Edge Form 1.0.0 URL", filename)
 		}
 		for _, field := range wantV1DocFields {

@@ -1,15 +1,16 @@
 ---
 page_title: "Takoform Provider"
 description: |-
-  Manage all 18 Takoform Edge Forms 1.0.0 on any compatible Takoform v1 (takoform.com/v1) Host with Terraform or OpenTofu.
+  Manage all 18 Takoform Edge Forms 1.0.0 and any arbitrary Takoform v1 Form via takoform_resource on any compatible Takoform v1 (takoform.com/v1) Host with Terraform or OpenTofu.
 ---
 
 # Takoform Provider
 
 The Takoform provider (`registry.terraform.io/tako0614/takoform`) maps typed
-OpenTofu and Terraform resources to exact Form contracts served by a compatible
-Host. The Host runs the service, owns runtime placement, credentials, and
-billing execution; the provider manages typed HCL schemas, validation,
+OpenTofu and Terraform resources — plus the generic
+[`takoform_resource`](resources/resource.md) — to exact Form contracts served by
+any compatible Host. The Host runs the service, owns runtime placement,
+credentials, and billing execution; the provider manages schemas, validation,
 generation-fenced updates, import by exact Resource UID, and state.
 
 | Use | Provider | Protocol | Reference |
@@ -20,11 +21,13 @@ generation-fenced updates, import by exact Resource UID, and state.
 ## Provider 5.0.0 (Takoform v1)
 
 Provider 5.0.0 targets **Takoform v1** (`takoform.com/v1`) over HTTP/JSON using
-Terraform Plugin Protocol v6 and maps all **18 exact Edge Forms `1.0.0`** — for
+Terraform Plugin Protocol v6, maps all **18 exact Edge Forms `1.0.0`** — for
 example
 [ModuleWorker 1.0.0](https://edge.forms.takoform.com/forms/ModuleWorker/1.0.0/)
-— from `github.com/tako0614/takoform-forms`. Provider SemVer, Form definitions,
-and Host support are independent.
+— from `github.com/tako0614/takoform-forms`, and includes generic
+[`takoform_resource`](resources/resource.md) so you can manage **any** Takoform
+v1 Form advertised by a Host (including third-party Forms). Provider SemVer,
+Form definitions, and Host support are independent.
 
 Registry availability is determined by the live listing and exact-version
 readback, not this reference. Availability is verified, not declared by this
@@ -142,7 +145,7 @@ provider "takoform" {
 | `token_file` | String | `TAKOFORM_TOKEN_FILE` | Optional path to a private `0600` Bearer token file re-read per request (POSIX only). Mutually exclusive with `token` / `TAKOFORM_TOKEN`. |
 | `settlement_allowance_id` | String | `TAKOFORM_ALLOWANCE_ID` | Optional default Settlement Allowance ID used only for paid (`metered` or `included`) Offerings when a resource omits `allowance_id`. Never injected for `free` Offerings. |
 | `runtime_input_nonce` | String | — | Optional execution-owner nonce for apply-time private inputs. Must be canonical unpadded base64url of at least 16 bytes (22–128 characters, zero trailing unused bits). Required whenever `runtime_inputs` is set. |
-| `runtime_inputs` | Map of String (Sensitive) | — | Optional ephemeral secret values delivered as `privateInputs` during apply for `takoform_worker_version` and `takoform_container`. Never written to state. |
+| `runtime_inputs` | Map of String (Sensitive) | — | Optional ephemeral secret values delivered as `privateInputs` during apply for `takoform_worker_version`, `takoform_container`, and `takoform_resource` blocks setting `private_input_nonce`. Never written to state. |
 | `allow_insecure_loopback` | Bool | — | Optional (default `false`). Permits plain `http://` only for explicit IPv4 or IPv6 loopback origins. |
 
 ## Settlement (`offering_id`, `offering_revision`, `allowance_id`)
@@ -205,9 +208,10 @@ resource "takoform_worker_endpoint" "api" {
 
 ## Apply-Time Private Inputs (`privateInputs`)
 
-[`takoform_worker_version`](resources/worker_version.md) and
-[`takoform_container`](resources/container.md) separate public configuration
-from secret runtime values:
+[`takoform_worker_version`](resources/worker_version.md),
+[`takoform_container`](resources/container.md), and arbitrary Forms managed via
+[`takoform_resource`](resources/resource.md) separate public configuration from
+secret runtime values:
 
 1. Declare only secret **names** in `spec.required_sensitive_vars` (uppercase
    ASCII identifiers matching `^[A-Z][A-Z0-9_]{0,63}$`, up to 64 names).
@@ -261,11 +265,21 @@ resource "takoform_container" "api" {
 
 ## Resource reference
 
-All 18 Edge Forms `1.0.0` resources share common lifecycle attributes (`name`,
-`client_reference`, `offering_id`, `offering_revision`, `allowance_id`,
-`force_update`) and read-only Host status attributes (`id`, `generation`,
-`confirmed_generation`, `phase`, `observed_json`, `output_json`,
-`last_operation`, `last_error_code`, `last_error_message`).
+All 19 Takoform v1 resources — generic
+[`takoform_resource`](resources/resource.md) plus the 18 typed Edge Forms
+`1.0.0` — share common lifecycle attributes (`name`, `client_reference`,
+`offering_id`, `offering_revision`, `allowance_id`, `force_update`) and
+read-only Host status attributes (`id`, `generation`, `confirmed_generation`,
+`phase`, `observed_json`, `output_json`, `last_operation`, `last_error_code`,
+`last_error_message`).
+
+### Generic Resource (Any Takoform v1 Form)
+
+| Resource | Exact Form URL | Update Behavior |
+| --- | --- | --- |
+| [`takoform_resource`](resources/resource.md) | Any exact HTTPS Form URL supported by the Host (`form`) | In-place `spec_json` & `private_input_nonce` when Host advertises `update: true`; forces replace when `update: false`; Settlement updates in place |
+
+### Typed Edge Forms 1.0.0
 
 | Resource | Exact Form URL | Update Behavior |
 | --- | --- | --- |
@@ -294,12 +308,14 @@ Every resource supports import by its exact Host-issued Resource UID (`id`):
 
 ```sh
 tofu import takoform_module_worker.api <resource_uid>
+tofu import takoform_resource.database <resource_uid>
 ```
 
-The provider reads the exact resource from `GET {root}/resources/{uid}?observe=true`,
-verifies that its `form` URL matches the Terraform resource type, and adopts
-public attributes and billing metadata into state. Secret values are never
-returned by the Host or written to state on import.
+The provider reads the exact resource from `GET {root}/resources/{uid}?refresh=true`,
+verifies that its `form` URL matches the typed Terraform resource (or adopts the
+exact `form` URL directly for `takoform_resource`), and adopts public attributes
+and billing metadata into state. Secret values are never returned by the Host or
+written to state on import.
 
 ## Historical published Provider 4.1.0 (`forms.takoform.com/v1`)
 
@@ -327,11 +343,15 @@ Version and migration history are kept in
 [v2-to-v3 guide](../release/migrations/v2-to-v3.md), and the
 [publisher-set v3-to-v4 guide](../release/migrations/v3-to-v4.md).
 
-## Native composition with other providers
+## Native composition with other providers & multiple Hosts
 
 AWS, Cloudflare, Kubernetes, PostgreSQL, Random, and other providers are peers,
-not Takoform implementation details. A module declares any number of provider
-sources in `required_providers` and connects their resources through the native
-OpenTofu/Terraform graph. See the
-[composition example](../examples/native-provider-composition/main.tf) and
-[Getting Started](getting-started.md) ([日本語](ja/getting-started.md)).
+not Takoform implementation details. You can also declare multiple
+`provider "takoform" { alias = ... }` blocks pointing at independent Hosts (for
+example a managed Host and a self-hosted Host) and connect typed Edge Forms,
+generic [`takoform_resource`](resources/resource.md) blocks, and third-party
+providers through the native OpenTofu/Terraform dependency graph using
+`jsondecode(...output_json)`. See the
+[multi-provider & multi-host composition example](../examples/multi-provider-composition/main.tf),
+the [AWS S3 composition example](../examples/native-provider-composition/main.tf),
+and [Getting Started](getting-started.md) ([日本語](ja/getting-started.md)).

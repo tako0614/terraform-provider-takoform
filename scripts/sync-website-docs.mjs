@@ -78,6 +78,22 @@ const projections = [
       "main.tf",
     ),
   },
+  {
+    canonical: path.join(
+      repositoryRoot,
+      "examples",
+      "multi-provider-composition",
+      "main.tf",
+    ),
+    site: path.join(
+      repositoryRoot,
+      "website",
+      "static",
+      "examples",
+      "multi-provider-composition",
+      "main.tf",
+    ),
+  },
   ...resourceDocs.map((name) => ({
     canonical: path.join(repositoryRoot, "docs", "resources", name),
     site: path.join(repositoryRoot, "website", "docs", "resources", name),

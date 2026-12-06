@@ -98,7 +98,31 @@ UID:
 tofu import takoform_module_worker.app <resource_uid>
 ```
 
+## 5. Any Third-Party Form & Multi-Host Composition
+
+You are not limited to the 18 typed Edge Forms `1.0.0`. Use
+[`takoform_resource`](resources/resource.md) to manage **any** Takoform v1 Form
+advertised by a Host, and declare multiple `provider "takoform" { alias = ... }`
+blocks alongside standard OpenTofu/Terraform providers (`aws`, `cloudflare`,
+`random`, etc.):
+
+```hcl
+resource "takoform_resource" "database" {
+  form = "https://db.forms.example/forms/PostgresDatabase/1.0.0/"
+  name = "orders-db"
+
+  spec_json = jsonencode({
+    engine    = "postgres"
+    storageGb = 20
+  })
+}
+```
+
+See the [multi-provider composition example](../examples/multi-provider-composition/main.tf)
+for a complete multi-Host + multi-provider walkthrough.
+
 ## Next Steps
 
 - See the full [Provider Reference](index.md) for all provider options,
-  Direct Login, Settlement, and the complete list of all 18 Edge Forms `1.0.0`.
+  Direct Login, Settlement, generic [`takoform_resource`](resources/resource.md),
+  and the complete list of all 18 Edge Forms `1.0.0`.

@@ -174,8 +174,8 @@ func (p *v1Provider) Metadata(_ context.Context, _ provider.MetadataRequest, res
 
 func (p *v1Provider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description:         "Takoform v1 (takoform.com/v1) Provider for all 18 exact published Edge Forms 1.0.0.",
-		MarkdownDescription: "Takoform v1 (`takoform.com/v1`) Provider for all 18 exact published Edge Forms `1.0.0`.",
+		Description:         "Takoform v1 (takoform.com/v1) Provider for all 18 exact published Edge Forms 1.0.0 and generic takoform_resource for any Takoform v1 Form.",
+		MarkdownDescription: "Takoform v1 (`takoform.com/v1`) Provider for all 18 exact published Edge Forms `1.0.0` and generic `takoform_resource` for any Takoform v1 Form.",
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
 				Optional:            true,
@@ -212,8 +212,8 @@ func (p *v1Provider) Schema(_ context.Context, _ provider.SchemaRequest, resp *p
 				Optional:            true,
 				Sensitive:           true,
 				ElementType:         types.StringType,
-				Description:         "Ephemeral secret values delivered as privateInputs during apply for resources declaring spec.required_sensitive_vars. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
-				MarkdownDescription: "Ephemeral secret values delivered as `privateInputs` during apply for resources declaring `spec.required_sensitive_vars`. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
+				Description:         "Ephemeral secret values delivered as privateInputs during apply for typed resources declaring spec.required_sensitive_vars or takoform_resource blocks setting private_input_nonce. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
+				MarkdownDescription: "Ephemeral secret values delivered as `privateInputs` during apply for typed resources declaring `spec.required_sensitive_vars` or `takoform_resource` blocks setting `private_input_nonce`. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
 			},
 			"allow_insecure_loopback": schema.BoolAttribute{
 				Optional:            true,

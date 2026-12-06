@@ -221,7 +221,7 @@ describe("Specification 1.1 compatibility manifest", () => {
       v5.registryReadback.registry.downloadUrl =
         "https://registry.terraform.io/v1/providers/tako0614/takoform/5.0.0/download/linux/amd64";
       v5.registryReadback.installation.providerVersion = "5.0.0";
-      v5.registryReadback.installation.resourceSchemaCount = 18;
+      v5.registryReadback.installation.resourceSchemaCount = 19;
       ledger.entries.push(v5);
     }, (root) => {
       expect(deriveSiteStatusFacts(root).providerPublished).toBe("5.0.0");

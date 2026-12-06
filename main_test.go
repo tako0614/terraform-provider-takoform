@@ -140,7 +140,7 @@ func TestRootProviderServesV1All18EdgeForms(t *testing.T) {
 	}
 	slices.Sort(gotResources)
 
-	wantResources := make([]string, 0, len(edgev1.URLs()))
+	wantResources := make([]string, 0, len(edgev1.URLs())+1)
 	for _, formURL := range edgev1.URLs() {
 		typeName, ok := edgev1.TerraformTypeName(formURL)
 		if !ok {
@@ -148,9 +148,10 @@ func TestRootProviderServesV1All18EdgeForms(t *testing.T) {
 		}
 		wantResources = append(wantResources, typeName)
 	}
+	wantResources = append(wantResources, "takoform_resource")
 	slices.Sort(wantResources)
 
-	if len(gotResources) != 18 || !slices.Equal(gotResources, wantResources) {
+	if len(gotResources) != 19 || !slices.Equal(gotResources, wantResources) {
 		t.Fatalf("root provider resources (%d) = %v, want (%d) %v", len(gotResources), gotResources, len(wantResources), wantResources)
 	}
 	if len(resp.DataSourceSchemas) != 0 {

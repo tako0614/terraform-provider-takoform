@@ -230,6 +230,7 @@ func v1PreserveComputedStateIfNoOp(stateRaw tftypes.Value, resp *resource.Modify
 		}
 	}
 	inputAttrs := []string{
+		"form",
 		"name",
 		"client_reference",
 		"offering_id",
@@ -238,6 +239,7 @@ func v1PreserveComputedStateIfNoOp(stateRaw tftypes.Value, resp *resource.Modify
 		"force_update",
 		"private_input_nonce",
 		"spec",
+		"spec_json",
 	}
 	for _, key := range inputAttrs {
 		planVal, hasPlan := planFields[key]

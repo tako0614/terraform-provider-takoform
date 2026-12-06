@@ -472,9 +472,14 @@ export function deriveSiteStatusFacts(repositoryRoot) {
   if (!Array.isArray(publishedRoster)) {
     throw new Error(`${PROVIDER_FORM_IDENTITIES}: expected one Form roster for the published Provider ${providerPublished}`);
   }
+  // Provider 5 registers the 18 exact published Edge Forms 1.0.0 plus the
+  // generic `takoform_resource` for arbitrary Takoform v1 Forms (19 total).
+  const expectedPublishedSchemaCount = publishedMajor === "5"
+    ? publishedRoster.length + 1
+    : publishedRoster.length;
   if (
     providerPublishedEntry.registryReadback.installation.resourceSchemaCount !==
-      publishedRoster.length
+      expectedPublishedSchemaCount
   ) {
     throw new Error(
       `${PROVIDER_RELEASE_IDENTITIES}: Provider ${providerPublished} Registry schema count differs from its published ${publishedMajor === "5" ? "URL" : "FormRef"} roster`,

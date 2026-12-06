@@ -91,6 +91,10 @@ const japaneseNav = [
   { text: "GitHub", link: github },
 ];
 
+const genericResourceItems = [
+  { text: "Generic resource (any Form)", link: "/docs/resources/resource.html" },
+];
+
 const edgeResourceItems = [
   { text: "Module worker", link: "/docs/resources/module_worker.html" },
   { text: "Worker bundle", link: "/docs/resources/worker_bundle.html" },
@@ -144,6 +148,11 @@ const englishSidebar = {
         { text: "Versions & compatibility", link: "/docs/versions.html" },
         { text: "Glossary", link: "/docs/glossary.html" },
       ],
+    },
+    {
+      text: "Generic Takoform v1 · any Form",
+      collapsed: false,
+      items: genericResourceItems,
     },
     {
       text: "Edge Forms 1.0.0 · 18 resources",
@@ -201,6 +210,11 @@ const japaneseSidebar = {
         },
         { text: "用語集 (英語のみ)", link: "/docs/glossary.html" },
       ],
+    },
+    {
+      text: "Generic Takoform v1 · any Form",
+      collapsed: false,
+      items: genericResourceItems,
     },
     {
       text: "Edge Forms 1.0.0 · 18 resources",

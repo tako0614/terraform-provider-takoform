@@ -97,7 +97,33 @@ import できます。
 tofu import takoform_module_worker.app <resource_uid>
 ```
 
+## 5. 任意のサードパーティ Form と複数 Host / 複数 Provider の組み合わせ
+
+組み込みの Edge Forms `1.0.0`（18 種）だけでなく、汎用の
+[`takoform_resource`](/docs/resources/resource.md) を使うことで、互換 Host が
+サポートする**任意の Takoform v1 Form**（サードパーティ製 Form を含む）を
+管理できます。また、複数の `provider "takoform" { alias = ... }`（例:
+クラウド Host とセルフホスト Host）や、`aws` / `cloudflare` / `random` などの
+標準 OpenTofu / Terraform Provider と同じ依存グラフで自由に組み合わせられます。
+
+```hcl
+resource "takoform_resource" "database" {
+  form = "https://db.forms.example/forms/PostgresDatabase/1.0.0/"
+  name = "orders-db"
+
+  spec_json = jsonencode({
+    engine    = "postgres"
+    storageGb = 20
+  })
+}
+```
+
+複数 Host と他 Provider を組み合わせた全体例は
+[multi-provider composition example](/examples/multi-provider-composition/main.tf)
+を参照してください。
+
 ## 次のステップ
 
-- Provider 設定の全項目、Direct Login、Settlement、および全 18 種の Edge Forms
+- Provider 設定の全項目、Direct Login、Settlement、汎用
+  [`takoform_resource`](/docs/resources/resource.md)、および全 18 種の Edge Forms
   `1.0.0` リソース一覧は [Provider Reference](/docs/reference.md) を参照してください。

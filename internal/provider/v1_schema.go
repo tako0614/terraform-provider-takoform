@@ -326,11 +326,12 @@ var v1Forms = []v1FormDef{
 }
 
 func newV1Resources() []func() resource.Resource {
-	out := make([]func() resource.Resource, 0, len(v1Forms))
+	out := make([]func() resource.Resource, 0, len(v1Forms)+1)
 	for _, def := range v1Forms {
 		def := def
 		out = append(out, func() resource.Resource { return &v1Resource{def: def} })
 	}
+	out = append(out, newV1GenericResource)
 	return out
 }
 

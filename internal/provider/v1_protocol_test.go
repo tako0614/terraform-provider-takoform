@@ -27,8 +27,11 @@ func TestV1ProtocolSchemaAndReplacement(t *testing.T) {
 	ctx := t.Context()
 	server := providerserver.NewProtocol6(NewV1("test")())()
 	response, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
-	if err != nil || len(response.Diagnostics) != 0 || len(response.ResourceSchemas) != len(edgev1.URLs()) {
+	if err != nil || len(response.Diagnostics) != 0 || len(response.ResourceSchemas) != len(edgev1.URLs())+1 {
 		t.Fatalf("GetProviderSchema: %v, %v", response, err)
+	}
+	if _, ok := response.ResourceSchemas[v1GenericResourceTypeName]; !ok {
+		t.Fatalf("GetProviderSchema missing %q", v1GenericResourceTypeName)
 	}
 	dynamic := func(value tftypes.Value) *tfprotov6.DynamicValue {
 		t.Helper()

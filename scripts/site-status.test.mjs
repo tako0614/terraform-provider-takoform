@@ -487,7 +487,7 @@ describe("Provider target and Registry publication derivation", () => {
     entry.registryReadback.registry.downloadUrl =
       "https://registry.terraform.io/v1/providers/tako0614/takoform/5.0.0/download/linux/amd64";
     entry.registryReadback.installation.providerVersion = "5.0.0";
-    entry.registryReadback.installation.resourceSchemaCount = 18;
+    entry.registryReadback.installation.resourceSchemaCount = 19;
     patch(entry);
     ledger.entries.push(entry);
     write(root, ledgerPath, ledger);
@@ -529,7 +529,7 @@ describe("Provider target and Registry publication derivation", () => {
   test("published v5 refuses malformed proof, URL roster, or schema count without v4 fallback", () => {
     for (const patch of [
       (entry) => { entry.registryReadback.registry.downloadUrl = "https://invalid.example/5.0.0"; },
-      (entry) => { entry.registryReadback.installation.resourceSchemaCount = 19; },
+      (entry) => { entry.registryReadback.installation.resourceSchemaCount = 20; },
       (entry) => { entry.registryReadback.installation.schemaSha256 = "bad"; },
     ]) {
       expect(() => fixture((root) => {

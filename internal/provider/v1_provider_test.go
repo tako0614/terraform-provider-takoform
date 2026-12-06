@@ -78,8 +78,11 @@ func TestV1RegistersExactlyTheEighteenEdgeForms(t *testing.T) {
 		}
 		got[metadata.TypeName] = schemaResponse.Schema.Description
 	}
-	if len(got) != 18 {
-		t.Fatalf("v1 resource count = %d, want 18: %v", len(got), got)
+	if len(got) != 19 {
+		t.Fatalf("v1 resource count = %d, want 19 (18 Edge Forms + takoform_resource): %v", len(got), got)
+	}
+	if description, found := got[v1GenericResourceTypeName]; !found || strings.TrimSpace(description) == "" {
+		t.Errorf("generic resource %q missing or has empty description", v1GenericResourceTypeName)
 	}
 	for _, formURL := range edgev1.URLs() {
 		name, ok := edgev1.TerraformTypeName(formURL)
@@ -95,7 +98,10 @@ func TestV1RegistersExactlyTheEighteenEdgeForms(t *testing.T) {
 func TestV1TypedSpecValidationRejectsInvalidPublishedFormInput(t *testing.T) {
 	var candidate *v1Resource
 	for _, factory := range NewV1("test")().Resources(context.Background()) {
-		resource := factory().(*v1Resource)
+		resource, ok := factory().(*v1Resource)
+		if !ok {
+			continue
+		}
 		if resource.def.form == edgev1.WorkerCustomDomainURL {
 			candidate = resource
 			break
@@ -735,8 +741,8 @@ func v1PlanWithReferenceForTest(t *testing.T, schemaResponse frameworkresource.S
 func v1ResourceForTest(t *testing.T, data *v1ProviderData, formURL string) (*v1Resource, frameworkresource.SchemaResponse) {
 	t.Helper()
 	for _, factory := range newV1Resources() {
-		candidate := factory().(*v1Resource)
-		if candidate.def.form != formURL {
+		candidate, ok := factory().(*v1Resource)
+		if !ok || candidate.def.form != formURL {
 			continue
 		}
 		var configured frameworkresource.ConfigureResponse
@@ -916,8 +922,8 @@ func TestV1SchemasHaveNonEmptyDescriptions(t *testing.T) {
 	}
 
 	resources := p.Resources(context.Background())
-	if len(resources) != 18 {
-		t.Fatalf("v1 provider registers %d resources, want 18", len(resources))
+	if len(resources) != 19 {
+		t.Fatalf("v1 provider registers %d resources, want 19 (18 Edge Forms + takoform_resource)", len(resources))
 	}
 	for _, factory := range resources {
 		res := factory()
