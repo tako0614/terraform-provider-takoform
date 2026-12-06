@@ -57,6 +57,14 @@ describe("published Provider documentation wording", () => {
     ].join("\n");
     expect(provider5TagDocIssues(source, descriptor, candidate)).toEqual([]);
     expect(publishedProviderTagDocIssues(source, "4.1.0")).toEqual([]);
+    const subordinate = source.replace(
+      "## Verify the release",
+      "## Historical published Provider 4.1.0\n### Verify historical Provider 4.1.0",
+    );
+    expect(provider5TagDocIssues(subordinate, descriptor, candidate)).toEqual([]);
+    expect(publishedProviderTagDocIssues(subordinate, "4.1.0")).toEqual([]);
+    expect(publishedProviderTagDocIssues(subordinate.replace("git checkout --detach v4.1.0", "git checkout --detach v5.0.0"), "4.1.0"))
+      .toContain("published Provider 4.1.0 docs check out v5.0.0 instead of v4.1.0");
     expect(provider5TagDocIssues(source.replace("git checkout --detach v5.0.0", "git checkout --detach v4.1.0"), descriptor, candidate))
       .toContain("release target 5.0.0 docs check out v4.1.0 instead of v5.0.0");
     expect(publishedProviderTagDocIssues(source.replace("git checkout --detach v4.1.0", "git checkout --detach v5.0.0"), "4.1.0"))

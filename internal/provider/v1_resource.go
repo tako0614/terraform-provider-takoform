@@ -258,7 +258,6 @@ func v1PreserveComputedStateIfNoOp(stateRaw tftypes.Value, resp *resource.Modify
 		"last_operation",
 		"last_error_code",
 		"last_error_message",
-		"endpoint_url",
 		"hostname",
 		"url",
 	}

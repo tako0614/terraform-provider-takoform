@@ -1,74 +1,51 @@
 variable "name" {
   type        = string
-  description = "Portable name of the Module Worker identity. Every revision this module creates is named from its own content and from THIS name as its owner, so this is the ONE name an author chooses, the one that stays stable across deploys, and what keeps two instances of this module apart when they are built from identical output."
+  description = "Portable Takoform Resource name for the ModuleWorker identity (1..109 ASCII letters, digits, '.', '_', or '-', starting with an ASCII letter or digit so derived child names stay within the 128-character limit)."
 
-  # The canonical portable resource-name grammar, exactly as the provider
-  # enforces it (internal/currentformmodel.PatternResourceName). A module that
-  # narrows the provider's own grammar rejects names `takoform_module_worker`
-  # accepts and sends the author back to the raw resources for no reason.
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{0,62}$", var.name))
-    error_message = "name must be a portable resource name: 1 to 63 characters, starting with a lowercase letter, then lowercase letters, digits, or hyphens."
+    condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,108}$", var.name))
+    error_message = "name must be 1..109 ASCII letters, digits, '.', '_', or '-', starting with an ASCII letter or digit."
   }
 }
 
-variable "space" {
+variable "bundle_artifact_url" {
+  type        = string
+  description = "Public HTTPS URL of the immutable ES module bundle archive without credentials, query parameters, or fragment."
+}
+
+variable "bundle_artifact_sha256" {
+  type        = string
+  description = "Expected SHA-256 digest of the bundle archive as 64 lowercase hexadecimal characters."
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{64}$", var.bundle_artifact_sha256))
+    error_message = "bundle_artifact_sha256 must be 64 lowercase hexadecimal characters."
+  }
+}
+
+variable "bundle_name" {
   type        = string
   default     = null
-  description = "Exact opaque SpaceID for every resource this module creates. Null uses the provider default."
+  description = "Optional explicit Resource name for the immutable WorkerBundle. Defaults to <name>-b-<12-char sha256 prefix> so new builds roll forward cleanly."
 }
 
-variable "content_dir" {
+variable "version_name" {
   type        = string
-  description = "Directory holding the worker's build output. Every file under it becomes one module of the bundle, at its path relative to this directory."
-}
-
-variable "main_module" {
-  type        = string
-  default     = "index.js"
-  description = "Relative path, inside content_dir, of the ES module the runtime instantiates first."
-}
-
-variable "module_media_types" {
-  type = map(string)
-  default = {
-    "js"   = "application/javascript+module"
-    "mjs"  = "application/javascript+module"
-    "wasm" = "application/wasm"
-    "txt"  = "text/plain"
-    "map"  = "application/source-map+json"
-    "bin"  = "application/octet-stream"
-  }
-  description = "Media type per file extension. The values are the closed Worker Bundle module media-type set; a file whose extension is absent from this map is carried as application/octet-stream."
+  default     = null
+  description = "Optional explicit Resource name for the immutable WorkerVersion. Defaults to <name>-v-<12-char spec fingerprint> so new versions roll forward cleanly."
 }
 
 variable "handlers" {
   type        = set(string)
   default     = ["fetch"]
-  description = "Handlers the main module exports and this worker activates. The vocabulary is the worker.runtime contract's, and a host refuses a handler the module does not export."
-}
-
-variable "apply_idempotency_key" {
-  type        = string
-  default     = null
-  description = "Optional Provider-only opaque Host API Idempotency-Key for the immutable Worker Version apply. It never enters the portable desired spec. Changing it replaces the Worker Version."
+  description = "Worker event handlers activated by this version (subset of fetch, scheduled, queue)."
 }
 
 variable "vars" {
-  # `any`, not `map(any)`. A collection type infers ONE element type for the
-  # whole collection, so `{ enabled = true, retries = 3 }` is coerced to a
-  # common type — usually strings — before anything encodes it, and the worker
-  # receives "true" and "3" where the Form admits a boolean and a number.
-  # `any` keeps each value's own type, and the shape is checked below instead.
   type        = any
   default     = {}
-  description = "Non-secret configuration projected into the worker environment, as an object of names to JSON values. Each value keeps its own JSON type — boolean, number, string, or a bounded nested object or array — exactly as the Form admits it. Never put a secret value here: it is portable desired state and it is persisted in Terraform state."
+  description = "Non-secret JSON configuration encoded into spec.vars_json. Each value keeps its JSON type. Never place secrets here."
 
-  # The SHAPE is what this module is entitled to require: an object rather than
-  # a list or a scalar. Which values the Form admits, and which key grammar, are
-  # the provider's and the host's to decide, and a module re-stating them would
-  # start rejecting what they accept. `jsonencode` preserves each value's own
-  # type, so this check cannot itself coerce anything.
   validation {
     condition     = startswith(jsonencode(var.vars), "{")
     error_message = "vars must be an object of names to JSON values, for example { enabled = true, retries = 3, label = \"prod\" }."
@@ -78,57 +55,93 @@ variable "vars" {
 variable "required_sensitive_vars" {
   type        = set(string)
   default     = []
-  description = "Names of secret slots the worker requires. Only the NAMES travel; the values are host-owned and never enter desired state or Terraform state."
+  description = "Names of secret variables supplied at apply time via provider runtime_inputs (uppercase ASCII identifiers). Values never enter state."
+}
+
+variable "private_input_nonce" {
+  type        = string
+  default     = null
+  description = "Optional execution-owner nonce matching provider runtime_input_nonce to trigger private-input delivery or WorkerVersion replacement on secret rotation."
 }
 
 variable "kv_bindings" {
   type        = map(string)
   default     = {}
-  description = "Binding name to Edge KV namespace resource name."
+  description = "Map of Worker runtime binding name to EdgeKVNamespace Resource UID (id)."
+}
+
+variable "bucket_bindings" {
+  type        = map(string)
+  default     = {}
+  description = "Map of Worker runtime binding name to ObjectBucket Resource UID (id)."
 }
 
 variable "sqlite_bindings" {
   type        = map(string)
   default     = {}
-  description = "Binding name to SQLite Database resource name."
+  description = "Map of Worker runtime binding name to SQLiteDatabase Resource UID (id)."
 }
 
 variable "queue_producer_bindings" {
   type        = map(string)
   default     = {}
-  description = "Binding name to At-Least-Once Queue resource name."
+  description = "Map of Worker runtime binding name to AtLeastOnceQueue Resource UID (id)."
 }
 
 variable "service_bindings" {
   type        = map(string)
   default     = {}
-  description = "Binding name to another Module Worker's resource name."
+  description = "Map of Worker runtime binding name to target ModuleWorker Resource UID (id)."
 }
 
-variable "external_services" {
-  type = list(object({
-    name     = string
-    protocol = string
-    required = optional(bool, true)
-  }))
-  default     = []
-  description = "Opaque standard-service slots. Each slot carries only its runtime name, normalized reverse-DNS protocol, and whether the host must satisfy it; endpoints, credentials, and vendor configuration never enter module state."
+variable "actor_bindings" {
+  type        = map(string)
+  default     = {}
+  description = "Map of Worker runtime binding name to ActorNamespace Resource UID (id)."
+}
+
+variable "workflow_bindings" {
+  type        = map(string)
+  default     = {}
+  description = "Map of Worker runtime binding name to DurableWorkflow Resource UID (id)."
+}
+
+variable "container_bindings" {
+  type        = map(string)
+  default     = {}
+  description = "Map of Worker runtime binding name to Container Resource UID (id)."
+}
+
+variable "assets" {
+  type = object({
+    bundle_uid         = string
+    run_worker_first   = optional(bool, false)
+    not_found_handling = optional(string, "none")
+  })
+  default     = null
+  description = "Optional static asset routing attaching a StaticAssetBundle Resource UID to this WorkerVersion."
 }
 
 variable "endpoint" {
   type        = bool
   default     = false
-  description = "Attach a Worker Endpoint, so the host assigns a reachable HTTPS address for this worker's active deployment."
+  description = "When true, creates a takoform_worker_endpoint exposing the Worker on a Host-assigned HTTPS origin."
 }
 
-variable "create_timeout" {
+variable "offering_id" {
   type        = string
   default     = null
-  description = "Overall create deadline for every resource this module creates, as a Go duration."
+  description = "Optional Settlement Offering ID for the ModuleWorker resource."
 }
 
-variable "delete_timeout" {
+variable "offering_revision" {
   type        = string
   default     = null
-  description = "Overall delete deadline for every resource this module creates, as a Go duration."
+  description = "Optional Settlement Offering revision for the ModuleWorker resource (requires offering_id)."
+}
+
+variable "allowance_id" {
+  type        = string
+  default     = null
+  description = "Optional Settlement Allowance ID for a paid ModuleWorker Offering. Omit for free Offerings."
 }

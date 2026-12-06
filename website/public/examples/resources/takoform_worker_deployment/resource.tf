@@ -1,33 +1,59 @@
 terraform {
   required_providers {
     takoform = {
-      source = "registry.terraform.io/tako0614/takoform"
-      # This resource type is non-normative Provider metadata. The current
-      # exact FormRef and digest do not contain this name.
-      # Provider 3's broader aggregate remains retained history. The next
-      # major registers only the tako0614 Edge Form set.
-      version = "~> 4.0"
+      source  = "registry.terraform.io/tako0614/takoform"
+      version = "~> 5.0"
     }
   }
 }
 
 provider "takoform" {
-  endpoint = "https://takoform.example.com"
-  space    = "prod"
+  endpoint = "https://host.example"
+}
+
+resource "takoform_module_worker" "example" {
+  name = "api-worker"
+}
+
+resource "takoform_worker_bundle" "example" {
+  name = "api-bundle-v1"
+
+  spec = {
+    artifact = {
+      url    = "https://artifacts.example.com/worker/v1.tar.gz"
+      sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
+}
+
+resource "takoform_worker_version" "example" {
+  name = "api-version-v1"
+
+  spec = {
+    worker = {
+      resource_uid = takoform_module_worker.example.id
+    }
+    bundle = {
+      resource_uid = takoform_worker_bundle.example.id
+    }
+    handlers = ["fetch"]
+  }
 }
 
 resource "takoform_worker_deployment" "example" {
-  name   = "worker-deployment"
-  worker = "module-worker"
+  name = "api-deployment"
 
-  versions = [
-    {
-      worker_version = "worker-version"
-      weight         = 10000
-    },
-  ]
-}
-
-output "worker_deployment_outputs" {
-  value = takoform_worker_deployment.example.outputs_json
+  spec = {
+    worker = {
+      resource_uid = takoform_module_worker.example.id
+    }
+    versions = [
+      {
+        worker_version = {
+          resource_uid = takoform_worker_version.example.id
+        }
+        weight = 10000
+      },
+    ]
+  }
 }

@@ -14,6 +14,9 @@ Manages an **ObjectBucket** Resource
 Bind the resulting `id` to a [`takoform_worker_version`](worker_version.md)
 using `spec.bucket_bindings`.
 
+Note: `takoform_edge_object_bucket` preserves the stable Terraform resource
+type name for the `ObjectBucket` (`1.0.0`) Edge Form.
+
 ## Example Usage
 
 ```hcl
@@ -40,8 +43,10 @@ resource "takoform_edge_object_bucket" "uploads" {
 - `offering_revision` (String) Settlement Offering revision
   (`settlement.offering.revision`). Requires `offering_id`. Updated in place.
 - `allowance_id` (String) Settlement Allowance ID (`settlement.allowanceId`).
-  Defaults to provider `settlement_allowance_id` for paid Offerings. Updated in
-  place.
+  Defaults to provider `settlement_allowance_id` (`TAKOFORM_ALLOWANCE_ID`) for
+  paid (`metered` or `included`) Offerings; omit for `free` Offerings (the
+  provider never injects a default Allowance for `free` Offerings, and Hosts
+  reject non-null `allowanceId` on `free` Offerings). Updated in place.
 - `force_update` (Boolean) When `true`, sends `force: true` on update.
 
 ### Read-Only

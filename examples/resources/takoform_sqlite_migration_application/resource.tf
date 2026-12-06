@@ -1,27 +1,40 @@
 terraform {
   required_providers {
     takoform = {
-      source = "registry.terraform.io/tako0614/takoform"
-      # This resource type is non-normative Provider metadata. The current
-      # exact FormRef and digest do not contain this name.
-      # Provider 3's broader aggregate remains retained history. The next
-      # major registers only the tako0614 Edge Form set.
-      version = "~> 4.0"
+      source  = "registry.terraform.io/tako0614/takoform"
+      version = "~> 5.0"
     }
   }
 }
 
 provider "takoform" {
-  endpoint = "https://takoform.example.com"
-  space    = "prod"
+  endpoint = "https://host.example"
+}
+
+resource "takoform_sqlite_database" "example" {
+  name = "app-db"
+}
+
+resource "takoform_sqlite_migration_set" "example" {
+  name = "app-db-migrations-v1"
+
+  spec = {
+    artifact = {
+      url    = "https://artifacts.example.com/migrations/v1.tar.gz"
+      sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  }
 }
 
 resource "takoform_sqlite_migration_application" "example" {
-  name          = "sqlite-migration-application"
-  database      = "sqlite-database"
-  migration_set = "sqlite-migration-set"
-}
+  name = "app-db-apply-v1"
 
-output "sqlite_migration_application_outputs" {
-  value = takoform_sqlite_migration_application.example.outputs_json
+  spec = {
+    database = {
+      resource_uid = takoform_sqlite_database.example.id
+    }
+    migration_set = {
+      resource_uid = takoform_sqlite_migration_set.example.id
+    }
+  }
 }

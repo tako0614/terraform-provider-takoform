@@ -50,8 +50,10 @@ resource "takoform_static_asset_bundle" "web_v1" {
 - `offering_revision` (String) Settlement Offering revision
   (`settlement.offering.revision`). Requires `offering_id`. Updated in place.
 - `allowance_id` (String) Settlement Allowance ID (`settlement.allowanceId`).
-  Defaults to provider `settlement_allowance_id` for paid Offerings. Updated in
-  place.
+  Defaults to provider `settlement_allowance_id` (`TAKOFORM_ALLOWANCE_ID`) for
+  paid (`metered` or `included`) Offerings; omit for `free` Offerings (the
+  provider never injects a default Allowance for `free` Offerings, and Hosts
+  reject non-null `allowanceId` on `free` Offerings). Updated in place.
 - `force_update` (Boolean) When `true`, sends `force: true` on update.
 
 ### Read-Only

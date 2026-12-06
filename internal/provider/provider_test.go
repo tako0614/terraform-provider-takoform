@@ -266,13 +266,29 @@ func TestProviderExampleResourcesMatchCurrentResources(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	// Every registered resource type has exactly one example directory, with no
-	// exceptions: every provider resource is derived from a Form, so every one
-	// has an example rendered from that Form (spec/decisions/0021).
-	want := append([]string(nil), currentProviderResourceTypeNames()...)
+	// Every registered shipping Provider 5 (takoform.com/v1) resource type has
+	// exactly one example directory covering all 18 Edge Forms 1.0.0.
+	want := v1ProviderResourceTypeNames(t)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("example resource directories must match provider resources:\ngot  %v\nwant %v", got, want)
+		t.Fatalf("example resource directories must match shipping v1 provider resources:\ngot  %v\nwant %v", got, want)
 	}
+}
+
+func v1ProviderResourceTypeNames(t *testing.T) []string {
+	t.Helper()
+	p := NewV1("5.0.0")()
+	resources := p.Resources(context.Background())
+	got := make([]string, 0, len(resources))
+	for _, factory := range resources {
+		res := factory()
+		var resp frameworkresource.MetadataResponse
+		res.Metadata(context.Background(), frameworkresource.MetadataRequest{
+			ProviderTypeName: "takoform",
+		}, &resp)
+		got = append(got, resp.TypeName)
+	}
+	sort.Strings(got)
+	return got
 }
 
 func TestPublishedHCLUsesFullyQualifiedProviderAddress(t *testing.T) {

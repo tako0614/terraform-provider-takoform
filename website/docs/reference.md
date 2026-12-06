@@ -140,7 +140,7 @@ provider "takoform" {
 | `host_api_root` | String | — | Optional exact Host API base URL without a trailing slash (same origin as `endpoint`). When set, must match `Discovery.baseUrl`. |
 | `token` | String (Sensitive) | `TAKOFORM_TOKEN` | Optional Bearer token. Mutually exclusive with `token_file` / `TAKOFORM_TOKEN_FILE`. |
 | `token_file` | String | `TAKOFORM_TOKEN_FILE` | Optional path to a private `0600` Bearer token file re-read per request (POSIX only). Mutually exclusive with `token` / `TAKOFORM_TOKEN`. |
-| `settlement_allowance_id` | String | `TAKOFORM_ALLOWANCE_ID` | Optional default Settlement Allowance ID used for paid Offerings when a resource omits `allowance_id`. |
+| `settlement_allowance_id` | String | `TAKOFORM_ALLOWANCE_ID` | Optional default Settlement Allowance ID used only for paid (`metered` or `included`) Offerings when a resource omits `allowance_id`. Never injected for `free` Offerings. |
 | `runtime_input_nonce` | String | — | Optional execution-owner nonce for apply-time private inputs. Must be canonical unpadded base64url of at least 16 bytes (22–128 characters, zero trailing unused bits). Required whenever `runtime_inputs` is set. |
 | `runtime_inputs` | Map of String (Sensitive) | — | Optional ephemeral secret values delivered as `privateInputs` during apply for `takoform_worker_version` and `takoform_container`. Never written to state. |
 | `allow_insecure_loopback` | Bool | — | Optional (default `false`). Permits plain `http://` only for explicit IPv4 or IPv6 loopback origins. |
@@ -163,8 +163,11 @@ object:
     from the resource attribute, then the prior binding on an unchanged
     Offering, then the provider's `settlement_allowance_id` /
     `TAKOFORM_ALLOWANCE_ID`.
-  - For `free` Offerings, `allowance_id` is optional. Removing `allowance_id`
-    from HCL on a `free` Offering detaches it in place during update.
+  - For `free` Offerings, **omit `allowance_id`**. The provider never injects
+    `settlement_allowance_id` / `TAKOFORM_ALLOWANCE_ID` for `free` Offerings,
+    and Hosts reject a non-null `allowanceId` on `free` Offerings. (If prior or
+    imported state carries an `allowance_id` on a `free` Offering, removing
+    `allowance_id` from HCL detaches it in place during update.)
 - Changing `offering_id`, `offering_revision`, or `allowance_id` updates the
   resource's billing binding in place via
   `POST {root}/resources/{uid}/billing` without replacing the resource.
@@ -177,11 +180,26 @@ provider "takoform" {
   settlement_allowance_id = var.allowance_id
 }
 
+# Paid Offering: inherits provider settlement_allowance_id unless overridden.
 resource "takoform_edge_kv_namespace" "sessions" {
   name        = "sessions"
   offering_id = "edge-kv-standard"
-  # Uses provider settlement_allowance_id unless overridden here:
   # allowance_id = "alw_override"
+}
+
+# Free Offering: omit allowance_id; the provider never injects settlement_allowance_id.
+resource "takoform_module_worker" "api" {
+  name = "api"
+}
+
+resource "takoform_worker_endpoint" "api" {
+  name = "api-endpoint"
+
+  spec = {
+    worker = {
+      resource_uid = takoform_module_worker.api.id
+    }
+  }
 }
 ```
 
@@ -256,7 +274,7 @@ All 18 Edge Forms `1.0.0` resources share common lifecycle attributes (`name`,
 | [`takoform_static_asset_bundle`](resources/static_asset_bundle.md) | `https://edge.forms.takoform.com/forms/StaticAssetBundle/1.0.0/` | Immutable spec (forces replace) |
 | [`takoform_worker_version`](resources/worker_version.md) | `https://edge.forms.takoform.com/forms/WorkerVersion/1.0.0/` | Immutable spec & private inputs (forces replace) |
 | [`takoform_worker_deployment`](resources/worker_deployment.md) | `https://edge.forms.takoform.com/forms/WorkerDeployment/1.0.0/` | `spec.versions` mutable in place; `spec.worker` forces replace |
-| [`takoform_worker_endpoint`](resources/worker_endpoint.md) | `https://edge.forms.takoform.com/forms/WorkerEndpoint/1.0.0/` | Immutable spec; outputs `hostname` and `endpoint_url` |
+| [`takoform_worker_endpoint`](resources/worker_endpoint.md) | `https://edge.forms.takoform.com/forms/WorkerEndpoint/1.0.0/` | Immutable spec; outputs `hostname` and `url` |
 | [`takoform_worker_custom_domain`](resources/worker_custom_domain.md) | `https://edge.forms.takoform.com/forms/WorkerCustomDomain/1.0.0/` | Immutable spec; outputs `hostname` and `url` |
 | [`takoform_worker_cron_trigger`](resources/worker_cron_trigger.md) | `https://edge.forms.takoform.com/forms/WorkerCronTrigger/1.0.0/` | `spec.cron` mutable in place; `spec.worker` forces replace |
 | [`takoform_edge_kv_namespace`](resources/edge_kv_namespace.md) | `https://edge.forms.takoform.com/forms/EdgeKVNamespace/1.0.0/` | Identity only (empty spec) |
@@ -291,7 +309,7 @@ for the 17 legacy `forms.takoform.com/v1` Edge FormRefs. Existing Provider 4
 workspaces remain pinned to `4.1.0` (`version = "= 4.1.0"`); the default
 Provider 5 entrypoint does not speak legacy `forms.takoform.com/v1`.
 
-## Verify the release
+### Verify historical Provider 4.1.0
 
 ```console
 curl -fsS https://registry.terraform.io/v1/providers/tako0614/takoform/versions

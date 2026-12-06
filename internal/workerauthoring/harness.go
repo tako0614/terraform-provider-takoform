@@ -239,6 +239,69 @@ func buildRetainedV1ConformanceProvider(ctx context.Context, repoRoot, version, 
 		"-o", outputPath, "./cmd/worker-authoring-conformance/retained-v1-provider")
 }
 
+// buildShippingProvider builds the default shipping Provider 5 (takoform.com/v1)
+// binary from the repository root so configuration validation checks modules/
+// and examples/ against the exact shipping Plugin Protocol v6 schemas.
+func buildShippingProvider(ctx context.Context, repoRoot, outputPath string) (string, error) {
+	environment := make([]string, 0, len(os.Environ())+1)
+	for _, item := range os.Environ() {
+		if strings.HasPrefix(item, "CGO_ENABLED=") {
+			continue
+		}
+		environment = append(environment, item)
+	}
+	environment = append(environment, "CGO_ENABLED=0")
+	return runCommand(ctx, repoRoot, environment, "go", "build",
+		"-buildvcs=false", "-o", outputPath, ".")
+}
+
+func startV5ValidationHarness(ctx context.Context, repoRoot, cliPath, providerBinary string) (*harness, error) {
+	executable, identity, err := identifyCLI(ctx, cliPath)
+	if err != nil {
+		return nil, err
+	}
+	h := &harness{repoRoot: repoRoot, cli: executable, identity: identity}
+	temp, err := os.MkdirTemp("", "takoform-v5-config-validate-")
+	if err != nil {
+		return nil, err
+	}
+	h.cleanup = append(h.cleanup, func() { _ = os.RemoveAll(temp) })
+	binDir := filepath.Join(temp, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		h.Close()
+		return nil, err
+	}
+	binary := filepath.Join(binDir, "terraform-provider-takoform")
+	if providerBinary != "" {
+		if err := copyExecutable(providerBinary, binary); err != nil {
+			h.Close()
+			return nil, fmt.Errorf("copy explicit provider binary: %w", err)
+		}
+	} else if output, err := buildShippingProvider(ctx, repoRoot, binary); err != nil {
+		h.Close()
+		return nil, fmt.Errorf("build shipping provider binary: %w\n%s", err, output)
+	}
+	cliConfig := filepath.Join(temp, "terraformrc")
+	body := fmt.Sprintf(`provider_installation {
+  dev_overrides {
+    %q = %q
+  }
+  direct {}
+}
+`, ProviderAddress, binDir)
+	if err := os.WriteFile(cliConfig, []byte(body), 0o600); err != nil {
+		h.Close()
+		return nil, err
+	}
+	h.env = append(sanitizedEnvironment(),
+		"TF_CLI_CONFIG_FILE="+cliConfig,
+		"TF_IN_AUTOMATION=1",
+		"CHECKPOINT_DISABLE=1",
+		"TF_PLUGIN_CACHE_DIR=",
+	)
+	return h, nil
+}
+
 func sanitizedEnvironment() []string {
 	environment := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {

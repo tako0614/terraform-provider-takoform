@@ -19,18 +19,14 @@ func generatePublishedSurfaces(root string) error {
 	if err := validatePublishedSurfaceCatalog(); err != nil {
 		return err
 	}
-	for _, relativeParent := range []string{"examples", "forms"} {
-		if err := prepareGeneratedDirectoryPath(root, relativeParent); err != nil {
-			return err
-		}
-	}
-	if err := resetGeneratedTree(filepath.Join(root, "examples", "resources")); err != nil {
+	if err := prepareGeneratedDirectoryPath(root, "forms"); err != nil {
 		return err
 	}
 	for _, surface := range renderPublishedSurfaces() {
-		// docs/resources/ holds the live Provider 5 / Takoform v1 Registry docs
-		// for all 18 Edge Forms 1.0.0 and is verified separately.
-		if strings.HasPrefix(surface.path, "docs/resources/") {
+		// docs/resources/ and examples/resources/ hold the live Provider 5 /
+		// Takoform v1 Registry docs and examples for all 18 Edge Forms 1.0.0
+		// and are verified separately against the shipping Provider 5 binary.
+		if strings.HasPrefix(surface.path, "docs/resources/") || strings.HasPrefix(surface.path, "examples/resources/") {
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(surface.path))
@@ -80,16 +76,15 @@ func VerifyPublishedSurfaces(root string) error {
 	if err := validatePublishedSurfaceCatalog(); err != nil {
 		return err
 	}
-	for _, relativeRoot := range []string{"examples/resources", "forms"} {
-		if err := verifyGeneratedDirectoryPath(root, relativeRoot); err != nil {
-			return err
-		}
+	if err := verifyGeneratedDirectoryPath(root, "forms"); err != nil {
+		return err
 	}
 	surfaces := renderPublishedSurfaces()
 	for _, surface := range surfaces {
-		// docs/resources/ holds the live Provider 5 / Takoform v1 Registry docs
-		// for all 18 Edge Forms 1.0.0 and is verified separately.
-		if strings.HasPrefix(surface.path, "docs/resources/") {
+		// docs/resources/ and examples/resources/ hold the live Provider 5 /
+		// Takoform v1 Registry docs and examples for all 18 Edge Forms 1.0.0
+		// and are verified separately against the shipping Provider 5 binary.
+		if strings.HasPrefix(surface.path, "docs/resources/") || strings.HasPrefix(surface.path, "examples/resources/") {
 			continue
 		}
 		path := filepath.Join(root, filepath.FromSlash(surface.path))
@@ -107,9 +102,6 @@ func VerifyPublishedSurfaces(root string) error {
 		if !bytes.Equal(actual, surface.content) {
 			return fmt.Errorf("generated public surface %s differs from the canonical Form catalog rendering", surface.path)
 		}
-	}
-	if err := verifyPublishedSurfaceInventory(root, surfaces); err != nil {
-		return err
 	}
 	return nil
 }

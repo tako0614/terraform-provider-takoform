@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -783,7 +784,7 @@ func TestV1AddressFormsExposeHostnameAndValidateExactHTTPSURL(t *testing.T) {
 		{
 			name:    "WorkerEndpoint",
 			form:    edgev1.WorkerEndpointURL,
-			urlAttr: "endpoint_url",
+			urlAttr: "url",
 			spec:    map[string]any{"worker": map[string]any{"resourceUid": "worker-1"}},
 		},
 		{
@@ -801,6 +802,9 @@ func TestV1AddressFormsExposeHostnameAndValidateExactHTTPSURL(t *testing.T) {
 			}
 			if _, ok := schemaResp.Schema.Attributes[tc.urlAttr].(resourceschema.StringAttribute); !ok {
 				t.Fatalf("%s schema missing computed %s attribute", tc.name, tc.urlAttr)
+			}
+			if _, deprecated := schemaResp.Schema.Attributes["endpoint_url"]; deprecated {
+				t.Fatalf("%s schema must expose unified url attribute, not endpoint_url", tc.name)
 			}
 
 			state := tfsdk.State{Schema: schemaResp.Schema, Raw: v1RawResource(t, schemaResp, nil)}
@@ -865,5 +869,235 @@ func TestV1HostErrorSurfacesOperationID(t *testing.T) {
 	detail := diags[0].Detail()
 	if !strings.Contains(detail, string(hostv1.ProblemResourceBusy)) || !strings.Contains(detail, "op-blocking-42") {
 		t.Fatalf("v1HostError detail = %q, want problem type and operationId", detail)
+	}
+}
+
+func assertV1ResourceAttributeDescriptions(t *testing.T, prefix string, attrs map[string]resourceschema.Attribute) {
+	t.Helper()
+	for name, attribute := range attrs {
+		attrPath := prefix + "." + name
+		if strings.TrimSpace(attribute.GetDescription()) == "" {
+			t.Errorf("%s has an empty Description", attrPath)
+		}
+		switch nested := attribute.(type) {
+		case resourceschema.SingleNestedAttribute:
+			assertV1ResourceAttributeDescriptions(t, attrPath, nested.Attributes)
+		case resourceschema.SetNestedAttribute:
+			assertV1ResourceAttributeDescriptions(t, attrPath+"[]", nested.NestedObject.Attributes)
+		case resourceschema.ListNestedAttribute:
+			assertV1ResourceAttributeDescriptions(t, attrPath+"[]", nested.NestedObject.Attributes)
+		case resourceschema.MapNestedAttribute:
+			assertV1ResourceAttributeDescriptions(t, attrPath+"[*]", nested.NestedObject.Attributes)
+		}
+	}
+}
+
+func TestV1SchemasHaveNonEmptyDescriptions(t *testing.T) {
+	p := NewV1("5.0.0")()
+	providerSchema := v1ProviderSchemaForTest(t, p)
+	if strings.TrimSpace(providerSchema.Schema.Description) == "" {
+		t.Error("provider schema has an empty Description")
+	}
+	if len(providerSchema.Schema.Attributes) == 0 {
+		t.Fatal("provider schema has no attributes")
+	}
+	for name, attribute := range providerSchema.Schema.Attributes {
+		if strings.TrimSpace(attribute.GetDescription()) == "" {
+			t.Errorf("provider.%s has an empty Description", name)
+		}
+		switch nested := attribute.(type) {
+		case providerschema.SingleNestedAttribute:
+			for childName, child := range nested.Attributes {
+				if strings.TrimSpace(child.GetDescription()) == "" {
+					t.Errorf("provider.%s.%s has an empty Description", name, childName)
+				}
+			}
+		}
+	}
+
+	resources := p.Resources(context.Background())
+	if len(resources) != 18 {
+		t.Fatalf("v1 provider registers %d resources, want 18", len(resources))
+	}
+	for _, factory := range resources {
+		res := factory()
+		var meta frameworkresource.MetadataResponse
+		res.Metadata(context.Background(), frameworkresource.MetadataRequest{ProviderTypeName: "takoform"}, &meta)
+		schemaResp := v1SchemaForTest(t, res)
+		if strings.TrimSpace(schemaResp.Schema.Description) == "" {
+			t.Errorf("resource %s schema has an empty Description", meta.TypeName)
+		}
+		assertV1ResourceAttributeDescriptions(t, meta.TypeName, schemaResp.Schema.Attributes)
+	}
+}
+
+func TestV1CreateNeverInjectsAllowanceForFreeOfferings(t *testing.T) {
+	ctx := t.Context()
+	settlement := `{"publicOfferings":true,"taxMode":"exclusive","termsUrl":"https://docs.example/terms","reconcileLimitSeconds":600,"usageDelayLimitSeconds":60,"paymentMethods":[{"method":"https://payments.example/checkout","asset":"USD","billingModel":"prepaid","minAmount":"0","maxAmount":"999999999999999999.99999999","supportsStanding":true,"maxWindowSeconds":null,"supportsTopUp":true,"refundPolicy":"full","autonomous":false}]}`
+	discovery := strings.TrimSuffix(v1TestDiscovery, "}") + `,"settlement":` + settlement + "}"
+
+	for _, tc := range []struct {
+		name   string
+		form   string
+		spec   map[string]any
+		output map[string]any
+	}{
+		{
+			name: "takoform_worker_bundle",
+			form: edgev1.WorkerBundleURL,
+			spec: map[string]any{"artifact": map[string]any{"url": "https://artifacts.example/bundle.tar.gz", "sha256": strings.Repeat("a", 64)}},
+		},
+		{
+			name: "takoform_worker_version",
+			form: edgev1.WorkerVersionURL,
+			spec: map[string]any{
+				"worker":   map[string]any{"resourceUid": "worker-1"},
+				"bundle":   map[string]any{"resourceUid": "bundle-1"},
+				"handlers": []any{"fetch"},
+			},
+		},
+		{
+			name: "takoform_worker_deployment",
+			form: edgev1.WorkerDeploymentURL,
+			spec: map[string]any{
+				"worker": map[string]any{"resourceUid": "worker-1"},
+				"versions": []any{
+					map[string]any{"workerVersion": map[string]any{"resourceUid": "ver-1"}, "weight": 10000},
+				},
+			},
+		},
+		{
+			name:   "takoform_worker_endpoint",
+			form:   edgev1.WorkerEndpointURL,
+			spec:   map[string]any{"worker": map[string]any{"resourceUid": "worker-1"}},
+			output: map[string]any{"hostname": "api.workers.example", "url": "https://api.workers.example/"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normalizedSpec, err := edgev1.NormalizeSpec(tc.form, tc.spec)
+			if err != nil {
+				t.Fatalf("normalize spec: %v", err)
+			}
+			var createCalls int
+			offeringJSON := `{"id":"free-tier","revision":"r1","form":"` + tc.form + `","pricing":"free","asset":"USD","taxMode":"exclusive","billingPrecision":8,"components":[],"acceptedMethods":[],"exitGraceSeconds":86400,"termsUrl":"https://docs.example/terms"}`
+			outputMap := tc.output
+			if outputMap == nil {
+				outputMap = map[string]any{}
+			}
+			record := hostv1.Resource{
+				UID:           "res-free-1",
+				Form:          tc.form,
+				Name:          "free-example",
+				Generation:    1,
+				Phase:         "idle",
+				Spec:          normalizedSpec,
+				Confirmed:     &hostv1.ConfirmedState{Generation: 1, Spec: normalizedSpec},
+				Observed:      map[string]any{},
+				Output:        outputMap,
+				LastOperation: "op-free-1",
+				CreatedAt:     "2026-12-04T10:00:00Z",
+				Billing:       &hostv1.ResourceBilling{Offering: hostv1.OfferingRef{ID: "free-tier", Revision: "r1"}, ExitGraceSeconds: 86400},
+			}
+			recordBytes, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pendingOpBytes, err := json.Marshal(hostv1.Operation{
+				ID:          "op-free-1",
+				Action:      "create",
+				ResourceUID: record.UID,
+				Generation:  1,
+				Status:      "pending",
+				Reconciling: true,
+				Effect:      "unknown",
+				CreatedAt:   "2026-12-04T10:00:00Z",
+				UpdatedAt:   "2026-12-04T10:00:00Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			succeededOpBytes, err := json.Marshal(hostv1.Operation{
+				ID:          "op-free-1",
+				Action:      "create",
+				ResourceUID: record.UID,
+				Generation:  1,
+				Status:      "succeeded",
+				Effect:      "complete",
+				CreatedAt:   "2026-12-04T10:00:00Z",
+				UpdatedAt:   "2026-12-04T10:00:00Z",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			transport := v1RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET " + hostv1.DiscoveryPath:
+					return v1HTTPResponse(http.StatusOK, discovery), nil
+				case "GET /api/forms":
+					return v1HTTPResponse(http.StatusOK, `{"items":[{"form":"`+tc.form+`","update":false,"privateInputs":false,"interfaces":[]}],"nextCursor":null}`), nil
+				case "GET /api/offerings":
+					return v1HTTPResponse(http.StatusOK, `{"items":[`+offeringJSON+`],"nextCursor":null}`), nil
+				case "POST /api/resources":
+					createCalls++
+					var raw map[string]any
+					if err := json.NewDecoder(req.Body).Decode(&raw); err != nil {
+						t.Fatalf("decode create request: %v", err)
+					}
+					if ref, ok := raw["clientReference"].(string); ok {
+						record.ClientReference = &ref
+						recordBytes, err = json.Marshal(record)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					settlementObj, ok := raw["settlement"].(map[string]any)
+					if !ok {
+						t.Fatalf("create request missing settlement object: %#v", raw)
+					}
+					if _, hasAllowance := settlementObj["allowanceId"]; hasAllowance {
+						t.Fatalf("%s create injected allowanceId into free Offering settlement: %#v", tc.name, settlementObj)
+					}
+					return v1HTTPResponse(http.StatusAccepted, string(pendingOpBytes)), nil
+				case "GET /api/operations/op-free-1":
+					return v1HTTPResponse(http.StatusOK, string(succeededOpBytes)), nil
+				case "GET /api/resources/res-free-1":
+					return v1HTTPResponse(http.StatusOK, string(recordBytes)), nil
+				default:
+					t.Errorf("unexpected request %s %s", req.Method, req.URL)
+					return v1HTTPResponse(http.StatusInternalServerError, `{}`), nil
+				}
+			})
+
+			configured := v1ConfigureForTest(t, &http.Client{Transport: transport}, map[string]tftypes.Value{
+				"endpoint":                tftypes.NewValue(tftypes.String, "https://host.example"),
+				"settlement_allowance_id": tftypes.NewValue(tftypes.String, "alw_provider_default"),
+			})
+			if configured.Diagnostics.HasError() || configured.ResourceData == nil {
+				t.Fatalf("configure provider: %v", configured.Diagnostics)
+			}
+			r, schemaResp := v1ResourceForTest(t, configured.ResourceData.(*v1ProviderData), tc.form)
+			typedSpec, err := v1StateSpec(ctx, r.def, normalizedSpec)
+			if err != nil {
+				t.Fatalf("build typed spec: %v", err)
+			}
+			plan := v1PlanForTest(t, schemaResp, "free-example")
+			if diags := plan.SetAttribute(ctx, path.Root("spec"), typedSpec); diags.HasError() {
+				t.Fatalf("set plan spec: %v", diags)
+			}
+			var createResp frameworkresource.CreateResponse
+			r.Create(ctx, frameworkresource.CreateRequest{Plan: plan}, &createResp)
+			if createResp.Diagnostics.HasError() {
+				t.Fatalf("create %s with free Offering failed: %v", tc.name, createResp.Diagnostics)
+			}
+			if createCalls != 1 {
+				t.Fatalf("createCalls = %d, want 1", createCalls)
+			}
+			var diags diag.Diagnostics
+			gotAllowance := v1StringValue(ctx, createResp.State, "allowance_id", &diags)
+			if diags.HasError() || !gotAllowance.IsNull() {
+				t.Fatalf("allowance_id in state = %v (diags=%v), want null for free Offering", gotAllowance, diags)
+			}
+		})
 	}
 }

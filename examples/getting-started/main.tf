@@ -6,25 +6,19 @@ terraform {
     }
     takoform = {
       source  = "registry.terraform.io/tako0614/takoform"
-      version = "~> 4.0"
+      version = "~> 5.0"
     }
   }
 }
 
 variable "takoform_endpoint" {
   type        = string
-  description = "Endpoint supplied by the operator of the compatible Takoform Host."
-}
-
-variable "takoform_space" {
-  type        = string
-  description = "Exact Space ID supplied for the selected Host."
+  description = "Exact origin of a compatible Takoform v1 (takoform.com/v1) Host."
 }
 
 provider "takoform" {
   endpoint = var.takoform_endpoint
-  space    = var.takoform_space
-  # Supply the Host bearer token through TAKOFORM_TOKEN, not HCL.
+  # Supply the Host bearer credential through TAKOFORM_TOKEN or TAKOFORM_TOKEN_FILE, not HCL.
 }
 
 resource "random_id" "namespace_name" {
@@ -35,4 +29,8 @@ resource "takoform_edge_kv_namespace" "sessions" {
   # The peer Random provider supplies a suffix; the Takoform provider owns
   # the actual resource in the configured Host.
   name = "sessions-${random_id.namespace_name.hex}"
+}
+
+output "sessions_uid" {
+  value = takoform_edge_kv_namespace.sessions.id
 }

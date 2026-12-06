@@ -322,7 +322,15 @@ func runRollForward(ctx context.Context, repoRoot, cliPath, providerBinary strin
 	return h.rollForward(ctx, func() error { return h.writeModuleSource(2) })
 }
 
-// runModuleDeploy drives the repository module end to end, including the
+// retainedV4WorkerAppModulePath returns the retained Provider 4 (forms.takoform.com/v1)
+// worker-app fixture module used by the legacy v1 authoring regression scenarios.
+// The live repository modules/worker-app targets shipping Provider 5 (takoform.com/v1)
+// and is validated by runConfigurationValidation against the shipping Provider 5 binary.
+func retainedV4WorkerAppModulePath(repoRoot string) (string, error) {
+	return filepath.Abs(filepath.Join(repoRoot, "internal", "workerauthoring", "testdata", "retained-v4-worker-app"))
+}
+
+// runModuleDeploy drives the retained v4 module end to end, including the
 // host-assigned endpoint, and proves the same sequence plus the one guarantee
 // the endpoint adds: the address survives a code change.
 func runModuleDeploy(ctx context.Context, repoRoot, cliPath, providerBinary string) (SequenceEvidence, error) {
@@ -331,7 +339,7 @@ func runModuleDeploy(ctx context.Context, repoRoot, cliPath, providerBinary stri
 		return SequenceEvidence{}, err
 	}
 	defer h.Close()
-	modulePath, err := filepath.Abs(filepath.Join(repoRoot, "modules", "worker-app"))
+	modulePath, err := retainedV4WorkerAppModulePath(repoRoot)
 	if err != nil {
 		return SequenceEvidence{}, err
 	}
@@ -399,7 +407,7 @@ func runModuleDestroy(ctx context.Context, repoRoot, cliPath, providerBinary str
 		return TeardownEvidence{}, err
 	}
 	defer h.Close()
-	modulePath, err := filepath.Abs(filepath.Join(repoRoot, "modules", "worker-app"))
+	modulePath, err := retainedV4WorkerAppModulePath(repoRoot)
 	if err != nil {
 		return TeardownEvidence{}, err
 	}
@@ -489,7 +497,7 @@ func runTwoOwners(ctx context.Context, repoRoot, cliPath, providerBinary string)
 		return OwnershipEvidence{}, err
 	}
 	defer h.Close()
-	modulePath, err := filepath.Abs(filepath.Join(repoRoot, "modules", "worker-app"))
+	modulePath, err := retainedV4WorkerAppModulePath(repoRoot)
 	if err != nil {
 		return OwnershipEvidence{}, err
 	}
@@ -613,7 +621,7 @@ func runHeterogeneousVars(ctx context.Context, repoRoot, cliPath, providerBinary
 		return VarsEvidence{}, err
 	}
 	defer h.Close()
-	modulePath, err := filepath.Abs(filepath.Join(repoRoot, "modules", "worker-app"))
+	modulePath, err := retainedV4WorkerAppModulePath(repoRoot)
 	if err != nil {
 		return VarsEvidence{}, err
 	}
@@ -698,7 +706,7 @@ func runShortestName(ctx context.Context, repoRoot, cliPath, providerBinary stri
 		return "", err
 	}
 	defer h.Close()
-	modulePath, err := filepath.Abs(filepath.Join(repoRoot, "modules", "worker-app"))
+	modulePath, err := retainedV4WorkerAppModulePath(repoRoot)
 	if err != nil {
 		return "", err
 	}
@@ -960,10 +968,10 @@ func runHostSupportAtPlan(ctx context.Context, repoRoot, cliPath, providerBinary
 }
 
 // runConfigurationValidation runs the CLI's own configuration check over the
-// repository module and every example, in a scratch copy so the repository tree
-// stays clean.
+// shipping Provider 5 (takoform.com/v1) repository module and every example, in a
+// scratch copy so the repository tree stays clean.
 func runConfigurationValidation(ctx context.Context, repoRoot, cliPath, providerBinary string) ([]string, error) {
-	h, err := startHarness(ctx, repoRoot, cliPath, harnessOptions{providerBinary: providerBinary})
+	h, err := startV5ValidationHarness(ctx, repoRoot, cliPath, providerBinary)
 	if err != nil {
 		return nil, err
 	}

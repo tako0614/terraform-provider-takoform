@@ -423,13 +423,9 @@ func v1WriteResource(ctx context.Context, state *tfsdk.State, def v1FormDef, rec
 	if spec != nil {
 		writeDiags.Append(candidate.SetAttribute(ctx, path.Root("spec"), spec)...)
 	}
-	if def.form == edgev1.WorkerEndpointURL {
+	if addressForm {
 		setString("hostname", hostname)
-		setString("endpoint_url", endpointURL)
-	}
-	if def.form == edgev1.WorkerCustomDomainURL {
 		setString("url", endpointURL)
-		setString("hostname", hostname)
 	}
 	if writeDiags.HasError() {
 		diags.Append(writeDiags...)

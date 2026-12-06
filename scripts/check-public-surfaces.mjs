@@ -632,15 +632,16 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function checkCurrentProviderSample(filePath) {
+function checkCurrentProviderSample(filePath, expectedMajor) {
   const source = read(filePath);
   if (!source.includes("registry.terraform.io/tako0614/takoform")) {
     fail(`${relative(filePath)}: missing canonical provider source`);
     return;
   }
-  if (!/\bversion\s*=\s*"~> 4\.0"/.test(source)) {
+  const pinPattern = new RegExp(`\\bversion\\s*=\\s*"~> ${escapeRegExp(expectedMajor)}\\.0"`);
+  if (!pinPattern.test(source)) {
     fail(
-      `${relative(filePath)}: publisher-specific next-major Provider sample must contain version = "~> 4.0"`,
+      `${relative(filePath)}: publisher-specific Provider sample must contain version = "~> ${expectedMajor}.0"`,
     );
   }
 }
@@ -1875,7 +1876,10 @@ for (const entry of docsResourceEntries) {
   }
 }
 
-const expectedExampleDirectories = currentFormRoster.map(({ docName }) =>
+const expectedExampleMajor = successorProviderRelease.descriptor.schemaVersion === 2
+  ? successorProviderRelease.descriptor.version.split(".")[0]
+  : "4";
+const expectedExampleDirectories = v5DocNames.map((docName) =>
   `takoform_${docName}`,
 );
 const exampleResourceDirectory = path.join(
@@ -1895,7 +1899,7 @@ compareExact(
   expectedResourceExampleFiles,
 );
 for (const example of resourceExampleFiles) {
-  checkCurrentProviderSample(example);
+  checkCurrentProviderSample(example, expectedExampleMajor);
 }
 
 const docsIndexPath = path.join(repositoryRoot, "docs", "index.md");
@@ -1927,7 +1931,7 @@ checkSingleRegistryVocabulary();
 checkProviderReleaseCommitBindings();
 checkPublishedProviderInstallDocs(deriveSiteStatusFacts(repositoryRoot));
 checkPublicSchemas();
-checkWebsiteDocsProjection(v5DocNames, formDocNames);
+checkWebsiteDocsProjection(v5DocNames, v5DocNames);
 checkHandWrittenInventories(edgeFamilyRoster, v5DocNames);
 checkHostApiLanesAreMintedForAReason();
 checkExtensibleLanesNameNoFormKind();

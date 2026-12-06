@@ -1,37 +1,31 @@
 terraform {
   required_providers {
     takoform = {
-      source = "registry.terraform.io/tako0614/takoform"
-      # This example uses the Provider 4 publisher-set mapping.
-      version = "~> 4.0"
+      source  = "registry.terraform.io/tako0614/takoform"
+      version = "~> 5.0"
     }
   }
 }
 
 provider "takoform" {
-  endpoint = "https://takoform.example.com"
-  space    = "prod"
+  endpoint = "https://host.example"
+  # Supply credentials via TAKOFORM_TOKEN or TAKOFORM_TOKEN_FILE.
 }
 
 resource "takoform_edge_kv_namespace" "counter" {
   name = "counter-state"
 }
 
-# The repository module. It assembles the Module Worker identity, the immutable
-# Worker Bundle and Worker Version revisions, the Worker Deployment that selects
-# traffic, and the Worker Endpoint that makes the worker reachable.
-#
-# `source` is the registry address of the published module; this example uses
-# the in-repository path so the provider's own gates validate the exact bytes.
+# The repository worker-app module assembles ModuleWorker, immutable WorkerBundle
+# and WorkerVersion revisions, in-place WorkerDeployment, and WorkerEndpoint.
 module "worker_app" {
   source = "../../../modules/worker-app"
 
-  name                  = "counter"
-  main_module           = "index.js"
-  content_dir           = "${path.module}/dist"
-  apply_idempotency_key = "counter-release-v1"
-  kv_bindings           = { COUNTER = takoform_edge_kv_namespace.counter.name }
-  endpoint              = true
+  name                   = "counter"
+  bundle_artifact_url    = "https://artifacts.example.com/counter/v1.tar.gz"
+  bundle_artifact_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  kv_bindings            = { COUNTER = takoform_edge_kv_namespace.counter.id }
+  endpoint               = true
 }
 
 output "worker_app_url" {

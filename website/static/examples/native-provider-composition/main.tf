@@ -2,7 +2,7 @@ terraform {
   required_providers {
     takoform = {
       source  = "registry.terraform.io/tako0614/takoform"
-      version = "~> 4.0"
+      version = "~> 5.0"
     }
     aws = {
       source  = "registry.terraform.io/hashicorp/aws"
@@ -13,7 +13,7 @@ terraform {
 
 provider "takoform" {
   endpoint = var.takoform_endpoint
-  space    = var.takoform_space
+  # Supply credentials via TAKOFORM_TOKEN or TAKOFORM_TOKEN_FILE.
 }
 
 provider "aws" {
@@ -22,11 +22,6 @@ provider "aws" {
 
 variable "takoform_endpoint" {
   type = string
-}
-
-variable "takoform_space" {
-  type    = string
-  default = "prod"
 }
 
 variable "aws_region" {
@@ -44,7 +39,7 @@ resource "aws_s3_bucket" "artifacts" {
   bucket = var.artifact_bucket_name
 }
 
-# tako0614 Forms participate in the same OpenTofu dependency graph.
+# tako0614 Edge Forms 1.0.0 participate in the same OpenTofu/Terraform dependency graph.
 resource "takoform_edge_kv_namespace" "sessions" {
   name = "sessions"
 

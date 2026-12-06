@@ -174,16 +174,52 @@ func (p *v1Provider) Metadata(_ context.Context, _ provider.MetadataRequest, res
 
 func (p *v1Provider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Takoform Host API v1 Provider for exact published Forms.",
+		Description:         "Takoform v1 (takoform.com/v1) Provider for all 18 exact published Edge Forms 1.0.0.",
+		MarkdownDescription: "Takoform v1 (`takoform.com/v1`) Provider for all 18 exact published Edge Forms `1.0.0`.",
 		Attributes: map[string]schema.Attribute{
-			"endpoint":                schema.StringAttribute{Optional: true, Description: "Exact Host origin. May also be set via " + envEndpoint + "."},
-			"host_api_root":           schema.StringAttribute{Optional: true, Description: "Optional exact Host API base URL; when set it must equal the v1 discovery BaseURL."},
-			"token":                   schema.StringAttribute{Optional: true, Sensitive: true, Description: "Bearer token. May also be set via " + envToken + "; mutually exclusive with token_file and " + envTokenFile + "."},
-			"token_file":              schema.StringAttribute{Optional: true, Description: "Path to a private bearer-token file. May also be set via " + envTokenFile + "; mutually exclusive with token and " + envToken + "."},
-			"settlement_allowance_id": schema.StringAttribute{Optional: true, Description: "Default settlement allowance ID. May also be set via " + envV1SettlementAllowanceID + "."},
-			"runtime_input_nonce":     schema.StringAttribute{Optional: true, Description: "Execution-owner supplied nonce for ephemeral runtime inputs."},
-			"runtime_inputs":          schema.MapAttribute{Optional: true, Sensitive: true, ElementType: types.StringType, Description: "Ephemeral runtime input values; never written to resource state."},
-			"allow_insecure_loopback": schema.BoolAttribute{Optional: true, Description: "Allow plain HTTP only for explicit IPv4 or IPv6 loopback endpoints."},
+			"endpoint": schema.StringAttribute{
+				Optional:            true,
+				Description:         "Exact Takoform v1 Host origin (for example https://host.example) with no path, query, fragment, or userinfo. Required via this attribute or " + envEndpoint + ".",
+				MarkdownDescription: "Exact Takoform v1 Host origin (for example `https://host.example`) with no path, query, fragment, or userinfo. Required via this attribute or `" + envEndpoint + "`.",
+			},
+			"host_api_root": schema.StringAttribute{
+				Optional:            true,
+				Description:         "Optional exact Host API base URL without a trailing slash, sharing the same origin as endpoint. When set, it must match the Host discovery baseUrl.",
+				MarkdownDescription: "Optional exact Host API base URL without a trailing slash, sharing the same origin as `endpoint`. When set, it must match the Host discovery `baseUrl`.",
+			},
+			"token": schema.StringAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				Description:         "Static Bearer token for authenticating with the Host. May also be set via " + envToken + "; mutually exclusive with token_file and " + envTokenFile + ".",
+				MarkdownDescription: "Static Bearer token for authenticating with the Host. May also be set via `" + envToken + "`; mutually exclusive with `token_file` and `" + envTokenFile + "`.",
+			},
+			"token_file": schema.StringAttribute{
+				Optional:            true,
+				Description:         "Path to a private 0600 regular file containing a Bearer token, re-read on every authenticated Host request (POSIX only). May also be set via " + envTokenFile + "; mutually exclusive with token and " + envToken + ".",
+				MarkdownDescription: "Path to a private `0600` regular file containing a Bearer token, re-read on every authenticated Host request (POSIX only). May also be set via `" + envTokenFile + "`; mutually exclusive with `token` and `" + envToken + "`.",
+			},
+			"settlement_allowance_id": schema.StringAttribute{
+				Optional:            true,
+				Description:         "Optional default Settlement Allowance ID used for paid (metered or included) Offerings when a resource omits allowance_id. Never injected for free Offerings. May also be set via " + envV1SettlementAllowanceID + ".",
+				MarkdownDescription: "Optional default Settlement Allowance ID used for paid (`metered` or `included`) Offerings when a resource omits `allowance_id`. Never injected for `free` Offerings. May also be set via `" + envV1SettlementAllowanceID + "`.",
+			},
+			"runtime_input_nonce": schema.StringAttribute{
+				Optional:            true,
+				Description:         "Execution-owner supplied nonce for apply-time private inputs (canonical unpadded base64url of at least 16 bytes, 22..128 characters). Required whenever runtime_inputs is configured.",
+				MarkdownDescription: "Execution-owner supplied nonce for apply-time private inputs (canonical unpadded base64url of at least 16 bytes, `22..128` characters). Required whenever `runtime_inputs` is configured.",
+			},
+			"runtime_inputs": schema.MapAttribute{
+				Optional:            true,
+				Sensitive:           true,
+				ElementType:         types.StringType,
+				Description:         "Ephemeral secret values delivered as privateInputs during apply for resources declaring spec.required_sensitive_vars. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
+				MarkdownDescription: "Ephemeral secret values delivered as `privateInputs` during apply for resources declaring `spec.required_sensitive_vars`. Never written to Terraform/OpenTofu state and redacted from diagnostics.",
+			},
+			"allow_insecure_loopback": schema.BoolAttribute{
+				Optional:            true,
+				Description:         "When true, allows plain http:// only for explicit IPv4 or IPv6 loopback endpoints (such as http://127.0.0.1:8787). Non-loopback endpoints always require HTTPS.",
+				MarkdownDescription: "When `true`, allows plain `http://` only for explicit IPv4 or IPv6 loopback endpoints (such as `http://127.0.0.1:8787`). Non-loopback endpoints always require HTTPS.",
+			},
 		},
 	}
 }

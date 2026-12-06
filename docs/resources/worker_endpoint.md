@@ -12,7 +12,7 @@ Manages a **WorkerEndpoint** Resource
 (`takoform.com/v1`) Host.
 
 `takoform_worker_endpoint` exposes a [`takoform_module_worker`](module_worker.md)
-on a Host-assigned HTTPS origin and exports `hostname` and `endpoint_url`. Any
+on a Host-assigned HTTPS origin and exports `hostname` and `url`. Any
 change to `spec` forces replacement.
 
 ## Example Usage
@@ -29,7 +29,7 @@ resource "takoform_worker_endpoint" "api" {
 }
 
 output "api_url" {
-  value = takoform_worker_endpoint.api.endpoint_url
+  value = takoform_worker_endpoint.api.url
 }
 ```
 
@@ -53,8 +53,10 @@ output "api_url" {
 - `offering_revision` (String) Settlement Offering revision
   (`settlement.offering.revision`). Requires `offering_id`. Updated in place.
 - `allowance_id` (String) Settlement Allowance ID (`settlement.allowanceId`).
-  Defaults to provider `settlement_allowance_id` for paid Offerings. Updated in
-  place.
+  Defaults to provider `settlement_allowance_id` (`TAKOFORM_ALLOWANCE_ID`) for
+  paid (`metered` or `included`) Offerings; omit for `free` Offerings (the
+  provider never injects a default Allowance for `free` Offerings, and Hosts
+  reject non-null `allowanceId` on `free` Offerings). Updated in place.
 - `force_update` (Boolean) When `true`, sends `force: true` on update.
 
 ### Read-Only
@@ -62,8 +64,8 @@ output "api_url" {
 - `id` (String) Immutable Host-issued Resource UID.
 - `hostname` (String) Canonical hostname assigned to this WorkerEndpoint
   Resource (from `output.hostname`).
-- `endpoint_url` (String) Canonical HTTPS address (`https://<hostname>/`)
-  assigned to this WorkerEndpoint Resource (from `output.url`).
+- `url` (String) Canonical HTTPS address (`https://<hostname>/`) assigned to
+  this WorkerEndpoint Resource (from `output.url`).
 - `generation` (Number) Current desired-state generation on the Host.
 - `confirmed_generation` (Number) Latest Host-confirmed generation.
 - `phase` (String) Current Host lifecycle phase.

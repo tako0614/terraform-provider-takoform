@@ -74,11 +74,29 @@ export function releaseTargetTagDocIssues(source, targetVersion) {
 // The source docs captured by a Provider 5 tag must describe the selected
 // breaking target. Published Provider 4.1 remains the installation readback;
 // it is not a substitute for the new tag's own adoption reference.
+function headingSections(source, heading, maxLevel = 2) {
+  const headings = [...source.matchAll(/^(#{1,6}) ([^\r\n]+)\r?$/gm)];
+  const sections = [];
+  for (let index = 0; index < headings.length; index += 1) {
+    const match = headings[index];
+    const level = match[1].length;
+    if (level < 2 || level > maxLevel || !heading.test(match[2])) {
+      continue;
+    }
+    let end = source.length;
+    for (let next = index + 1; next < headings.length; next += 1) {
+      if (headings[next][1].length <= level) {
+        end = headings[next].index;
+        break;
+      }
+    }
+    sections.push(source.slice(match.index, end));
+  }
+  return sections;
+}
+
 function h2Sections(source, heading) {
-  const headings = [...source.matchAll(/^## ([^\r\n]+)\r?$/gm)];
-  return headings.flatMap((match, index) => heading.test(match[1])
-    ? [source.slice(match.index, headings[index + 1]?.index ?? source.length)]
-    : []);
+  return headingSections(source, heading, 2);
 }
 
 function exactCheckoutIssues(section, version, label) {
@@ -95,7 +113,11 @@ function exactCheckoutIssues(section, version, label) {
 }
 
 export function publishedProviderTagDocIssues(source, publishedVersion) {
-  const sections = h2Sections(source, /^Verify the release$/u);
+  const sections = headingSections(
+    source,
+    /^Verify (?:the release|historical Provider [0-9]+\.[0-9]+\.[0-9]+)$/u,
+    3,
+  );
   if (sections.length !== 1) {
     return [`published Provider ${publishedVersion} docs ${sections.length === 0 ? "omit" : "duplicate"} the verification section`];
   }

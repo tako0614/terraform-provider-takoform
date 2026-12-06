@@ -50,8 +50,9 @@ resource "takoform_module_worker" "api" {
   (`settlement.offering.revision`). Requires `offering_id`. Updated in place.
 - `allowance_id` (String) Settlement Allowance ID (`settlement.allowanceId`).
   Defaults to the provider's `settlement_allowance_id` (`TAKOFORM_ALLOWANCE_ID`)
-  for `metered` or `included` Offerings; optional on `free` Offerings. Updated
-  in place.
+  for paid (`metered` or `included`) Offerings; omit for `free` Offerings (the
+  provider never injects a default Allowance for `free` Offerings, and Hosts
+  reject non-null `allowanceId` on `free` Offerings). Updated in place.
 - `force_update` (Boolean) When `true`, sends `force: true` on update to force
   Host reconciliation even without a spec change.
 
